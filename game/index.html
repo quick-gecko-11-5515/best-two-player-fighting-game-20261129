@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECHO ARENA — Two-Player Fighting Game</title>
+  <link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main id="stage-shell">
+    <canvas id="arena" width="1280" height="720" aria-label="Echo Arena fighting stage"></canvas>
+
+    <button id="btn-mute" class="mute-btn" type="button">SOUND: ON (M)</button>
+
+    <section id="screen-title" class="overlay">
+      <div class="panel title-panel">
+        <p class="eyebrow">BEST-OF-3 DUEL AT ECHO CLIFFS</p>
+        <h1 class="game-title">ECHO ARENA</h1>
+
+        <div class="roster-preview">
+          <div class="fighter-badge ruka-badge">
+            <h2>RUKA</h2>
+            <span>Stone Colossus · Heavy Reach &amp; Power</span>
+          </div>
+          <div class="vs-pill">VS</div>
+          <div class="fighter-badge sera-badge">
+            <h2>SERA</h2>
+            <span>Wind Duelist · Fast Combos &amp; Dash</span>
+          </div>
+        </div>
+
+        <button id="btn-play" class="primary-btn" type="button">MULAI / PLAY (ENTER)</button>
+
+        <div class="controls-grid">
+          <div>
+            <h3>PLAYER 1</h3>
+            <p><strong>A / D</strong> Move (Double-tap Dash) · <strong>W</strong> Jump · <strong>S</strong> Block</p>
+            <p><strong>F</strong> Jab · <strong>G</strong> Sweep · <strong>H</strong> Heavy · <strong>J</strong> Echo Bolt</p>
+          </div>
+          <div>
+            <h3>PLAYER 2</h3>
+            <p><strong>← / →</strong> Move (Double-tap Dash) · <strong>↑</strong> Jump · <strong>↓</strong> Block</p>
+            <p><strong>,</strong> Jab · <strong>.</strong> Sweep · <strong>/</strong> Heavy · <strong>Right Shift</strong> Echo Bolt</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="screen-select" class="overlay hidden">
+      <div class="panel select-panel">
+        <h2 class="section-title">SELECT FIGHTERS</h2>
+        <div class="select-columns">
+          <div class="select-card p1-card">
+            <span class="player-tag">PLAYER 1</span>
+            <h3 id="p1-select-name">RUKA</h3>
+            <p id="p1-select-role">STONE COLOSSUS</p>
+            <button id="p1-cycle" class="secondary-btn" type="button">SWITCH FIGHTER (A/D)</button>
+            <p id="p1-select-status" class="select-status">A / D choose · F lock</p>
+          </div>
+          <div class="select-card p2-card">
+            <span class="player-tag">PLAYER 2</span>
+            <h3 id="p2-select-name">SERA</h3>
+            <p id="p2-select-role">WIND DUELIST</p>
+            <button id="p2-cycle" class="secondary-btn" type="button">SWITCH FIGHTER (←/→)</button>
+            <p id="p2-select-status" class="select-status">← / → choose · , lock</p>
+          </div>
+        </div>
+        <p id="mirror-note" class="mirror-note hidden">Mirror match active: Player 2 uses alternate palette.</p>
+        <button id="btn-start-match" class="primary-btn" type="button">FIGHT! (ENTER)</button>
+      </div>
+    </section>
+
+    <section id="screen-match-end" class="overlay hidden">
+      <div class="panel end-panel">
+        <p class="eyebrow">MATCH COMPLETE</p>
+        <h2 id="winner-heading" class="game-title">RUKA WINS!</h2>
+        <p id="winner-score" class="winner-score">FINAL ROUNDS: 2 – 0</p>
+        <div class="end-actions">
+          <button id="btn-rematch" class="primary-btn" type="button">REMATCH (R)</button>
+          <button id="btn-back-menu" class="secondary-btn" type="button">MENU (ESC)</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
