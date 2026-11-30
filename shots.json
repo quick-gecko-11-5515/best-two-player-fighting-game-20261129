@@ -1,6 +1,6 @@
-[
-  { "name": "1-cover.jpg", "query": "?shot=cover&seed=1" },
-  { "name": "2-bolt.jpg", "query": "?shot=bolt&seed=1" },
-  { "name": "3-sweep.jpg", "query": "?shot=sweep&seed=1" },
-  { "name": "4-ko.jpg", "query": "?shot=ko&seed=1" }
-]
+{
+  "1-cover.jpg": "?shot=cover&seed=1",
+  "2-select.jpg": "?shot=select&seed=1",
+  "3-arcade.jpg": "?shot=arcade&seed=1",
+  "4-ko.jpg": "?shot=ko&seed=1"
+}
