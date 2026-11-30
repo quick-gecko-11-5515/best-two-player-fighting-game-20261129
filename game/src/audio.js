@@ -1,7 +1,5 @@
-/**
- * Procedural WebAudio synthesizer for combat impacts, whooshes, metallic guard clangs,
- * Echo Bolt launches, KO shockwave booms, round bells, and victory fanfare.
- */
+// Procedural WebAudio sound synthesizer (zero external audio files).
+// Produces distinct SFX for light/medium/heavy strikes, blocks, armor glints, grabs, projectiles, and KOs.
 
 export function createAudioEngine() {
   let ctx = null;
@@ -9,125 +7,145 @@ export function createAudioEngine() {
 
   function ensureContext() {
     if (muted) return null;
-    if (!ctx && typeof window !== 'undefined') {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
-        ctx = new AudioCtx();
-      }
+    if (!ctx) {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return null;
+      ctx = new AudioCtor();
     }
-    if (ctx && ctx.state === 'suspended') {
+    if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
     return ctx;
   }
 
-  function playNoiseBurst(duration, filterFreq, gainPeak, q = 1.2) {
-    const audio = ensureContext();
-    if (!audio) return;
-    const sampleCount = Math.max(1, Math.floor(audio.sampleRate * duration));
-    const buffer = audio.createBuffer(1, sampleCount, audio.sampleRate);
+  function playNoiseBurst(audioCtx, duration, filterFreq, gainVal, q = 1.5) {
+    const sampleCount = Math.max(1, Math.floor(audioCtx.sampleRate * duration));
+    const buffer = audioCtx.createBuffer(1, sampleCount, audioCtx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < sampleCount; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sampleCount * 0.42));
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sampleCount * 0.35));
     }
-    const src = audio.createBufferSource();
+    const src = audioCtx.createBufferSource();
     src.buffer = buffer;
 
-    const filter = audio.createBiquadFilter();
+    const filter = audioCtx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.value = filterFreq;
     filter.Q.value = q;
 
-    const gain = audio.createGain();
-    const now = audio.currentTime;
-    gain.gain.setValueAtTime(gainPeak, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(gainVal, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(audio.destination);
-    src.start(now);
+    gain.connect(audioCtx.destination);
+    src.start();
   }
 
-  function playTone(type, startFreq, endFreq, duration, gainPeak, delay = 0) {
-    const audio = ensureContext();
-    if (!audio) return;
-    const now = audio.currentTime + delay;
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
+  function playTone(audioCtx, type, startFreq, endFreq, duration, gainVal, delay = 0) {
+    const t0 = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
     osc.type = type;
-    osc.frequency.setValueAtTime(startFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+    osc.frequency.setValueAtTime(startFreq, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t0 + duration);
 
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(gainPeak, now + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(gainVal, t0);
+    gain.gain.exponentialRampToValueAtTime(0.001, t0 + duration);
 
     osc.connect(gain);
-    gain.connect(audio.destination);
-    osc.start(now);
-    osc.stop(now + duration + 0.02);
+    gain.connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + duration + 0.02);
   }
 
-  return {
-    isMuted() {
-      return muted;
-    },
-    toggleMute() {
-      muted = !muted;
-      return muted;
-    },
-    unlock() {
-      ensureContext();
-    },
-    playWhoosh(moveId) {
-      const freq = moveId === 'heavy' ? 320 : moveId === 'sweep' ? 460 : 720;
-      const dur = moveId === 'heavy' ? 0.16 : 0.09;
-      playNoiseBurst(dur, freq, 0.14, 1.8);
-    },
-    playHit(moveId) {
-      if (moveId === 'heavy') {
-        playTone('sawtooth', 160, 42, 0.22, 0.28);
-        playNoiseBurst(0.16, 420, 0.24, 0.9);
-      } else if (moveId === 'sweep') {
-        playTone('triangle', 210, 65, 0.16, 0.22);
-        playNoiseBurst(0.12, 680, 0.18, 1.1);
-      } else {
-        playTone('triangle', 260, 95, 0.09, 0.18);
-        playNoiseBurst(0.07, 1100, 0.14, 1.4);
-      }
-    },
-    playBlock() {
-      playTone('square', 920, 560, 0.11, 0.14);
-      playTone('triangle', 1480, 1120, 0.13, 0.12);
-      playNoiseBurst(0.06, 2200, 0.12, 3.0);
-    },
-    playDash() {
-      playNoiseBurst(0.1, 1300, 0.11, 2.2);
-    },
-    playJump() {
-      playTone('sine', 190, 420, 0.11, 0.09);
-    },
-    playBoltCast() {
-      playTone('sawtooth', 540, 180, 0.22, 0.16);
-      playTone('sine', 880, 1320, 0.14, 0.12);
-    },
-    playKo() {
-      playTone('sawtooth', 135, 32, 0.55, 0.32);
-      playTone('sine', 95, 28, 0.65, 0.28);
-      playNoiseBurst(0.35, 280, 0.26, 0.7);
-    },
-    playRoundBell() {
-      playTone('triangle', 660, 655, 0.45, 0.15);
-      playTone('sine', 1320, 1310, 0.35, 0.08);
-    },
-    playFightGo() {
-      playTone('sawtooth', 440, 880, 0.18, 0.16);
-    },
-    playVictoryJingle() {
-      playTone('triangle', 523.25, 523.25, 0.16, 0.14, 0.0);
-      playTone('triangle', 659.25, 659.25, 0.16, 0.14, 0.13);
-      playTone('triangle', 783.99, 783.99, 0.32, 0.18, 0.26);
-    },
-  };
+  function play(name) {
+    if (muted) return;
+    const audioCtx = ensureContext();
+    if (!audioCtx) return;
+
+    switch (name) {
+      case 'whoosh':
+        playNoiseBurst(audioCtx, 0.09, 950, 0.12, 1.2);
+        break;
+      case 'hitLight':
+        playTone(audioCtx, 'triangle', 220, 75, 0.09, 0.24);
+        playNoiseBurst(audioCtx, 0.06, 1500, 0.16, 1.0);
+        break;
+      case 'hitMed':
+        playTone(audioCtx, 'sawtooth', 180, 52, 0.14, 0.26);
+        playNoiseBurst(audioCtx, 0.1, 1050, 0.22, 0.9);
+        break;
+      case 'hitHeavy':
+        playTone(audioCtx, 'sawtooth', 145, 36, 0.22, 0.34);
+        playNoiseBurst(audioCtx, 0.16, 650, 0.3, 0.8);
+        break;
+      case 'grabSlam':
+        playTone(audioCtx, 'square', 110, 28, 0.3, 0.36);
+        playNoiseBurst(audioCtx, 0.24, 420, 0.34, 0.7);
+        break;
+      case 'block':
+        playTone(audioCtx, 'square', 820, 510, 0.11, 0.18);
+        playTone(audioCtx, 'triangle', 1420, 960, 0.09, 0.14);
+        break;
+      case 'armor':
+        playTone(audioCtx, 'sawtooth', 520, 320, 0.14, 0.22);
+        playTone(audioCtx, 'square', 1180, 880, 0.12, 0.15);
+        break;
+      case 'bolt':
+        playTone(audioCtx, 'sawtooth', 420, 780, 0.16, 0.16);
+        playTone(audioCtx, 'sine', 640, 290, 0.22, 0.12, 0.03);
+        break;
+      case 'starLance':
+        playTone(audioCtx, 'sine', 1040, 520, 0.18, 0.18);
+        playTone(audioCtx, 'triangle', 1560, 880, 0.14, 0.12);
+        break;
+      case 'starTrap':
+        playTone(audioCtx, 'sine', 660, 990, 0.2, 0.14);
+        break;
+      case 'starfall':
+        playTone(audioCtx, 'sine', 1200, 380, 0.35, 0.2);
+        playTone(audioCtx, 'triangle', 880, 240, 0.35, 0.16, 0.08);
+        break;
+      case 'jump':
+        playTone(audioCtx, 'sine', 240, 460, 0.1, 0.11);
+        break;
+      case 'dash':
+        playNoiseBurst(audioCtx, 0.1, 1800, 0.14, 1.8);
+        break;
+      case 'roundStart':
+        playTone(audioCtx, 'triangle', 392, 392, 0.16, 0.18);
+        playTone(audioCtx, 'triangle', 523, 523, 0.22, 0.2, 0.18);
+        break;
+      case 'fightStart':
+        playTone(audioCtx, 'sawtooth', 523, 659, 0.22, 0.22);
+        break;
+      case 'ko':
+        playTone(audioCtx, 'sawtooth', 160, 28, 0.55, 0.38);
+        playNoiseBurst(audioCtx, 0.36, 360, 0.36, 0.6);
+        break;
+      case 'victory':
+        playTone(audioCtx, 'triangle', 523, 523, 0.14, 0.18, 0);
+        playTone(audioCtx, 'triangle', 659, 659, 0.14, 0.18, 0.13);
+        playTone(audioCtx, 'triangle', 784, 784, 0.28, 0.22, 0.26);
+        break;
+      case 'ui':
+        playTone(audioCtx, 'triangle', 620, 740, 0.06, 0.11);
+        break;
+      default:
+        break;
+    }
+  }
+
+  function toggleMute() {
+    muted = !muted;
+    return muted;
+  }
+
+  function isMuted() {
+    return muted;
+  }
+
+  return { play, toggleMute, isMuted };
 }

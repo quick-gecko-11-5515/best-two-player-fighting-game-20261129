@@ -1,202 +1,238 @@
-/**
- * Deterministic screenshot scene builder triggered ONLY when the URL includes
- * `?shot=<name>&seed=<n>`. Normal gameplay does not depend on this module.
- */
+// Deterministic screenshot scene builder for ECHO ARENA v2 (?shot=cover|select|arcade|ko&seed=1).
+// Builds exact reproducible showcase states using the real game renderer and combat data structures.
 
-import { STAGE } from './config.js';
-import { FIGHTER_ROSTER, getFighterPalette } from './fighters.js';
-import { getMoveSpec } from './moves.js';
-import { createMatchState, spawnImpactSpark, spawnDustBurst, spawnCallout } from './combat.js';
+import { createMatchState, spawnCallout, spawnDust, spawnSpark } from './combat.js';
+import { FLOOR_Y } from './config.js';
+import { createArcadeLadder } from './modes.js';
+import { getMoveDef } from './moves.js';
 
-export function parseShotParams(search = window.location.search) {
-  const params = new URLSearchParams(search);
+export function parseShotParams() {
+  const params = new URLSearchParams(window.location.search);
   const shot = params.get('shot');
   if (!shot) return null;
-  const rawSeed = Number.parseInt(params.get('seed') || '1', 10);
-  const seed = Number.isFinite(rawSeed) && rawSeed > 0 ? rawSeed : 1;
-  return { shot: shot.toLowerCase(), seed };
+  const seed = Number(params.get('seed') || 1) || 1;
+  return { shot, seed };
 }
 
-export function buildShotMatch(shotName, seed = 1) {
-  const match = createMatchState('ruka', 'sera', seed);
-  const [ruka, sera] = match.fighters;
-  match.phase = 'fight';
-  match.phaseFrame = 180;
-  match.time = 3.25;
-
-  if (shotName === 'cover') {
-    match.round = 2;
-    match.wins = [1, 0];
-    match.timerFrames = 42 * 60;
-
-    ruka.x = 456;
-    ruka.y = STAGE.GROUND_Y;
-    ruka.facing = 1;
-    ruka.hp = 88;
-    ruka.trailHp = 98;
-    ruka.meter = 68;
-    ruka.state = 'attack';
-    ruka.activeMove = getMoveSpec(FIGHTER_ROSTER.ruka, 'heavy');
-    ruka.stateFrame = ruka.activeMove.startup + 3;
-
-    sera.x = 808;
-    sera.y = STAGE.GROUND_Y;
-    sera.facing = -1;
-    sera.hp = 56;
-    sera.trailHp = 82;
-    sera.meter = 58;
-    sera.state = 'attack';
-    sera.activeMove = getMoveSpec(FIGHTER_ROSTER.sera, 'jab');
-    sera.stateFrame = sera.activeMove.startup + 2;
-    sera.hitFlash = 3;
-
-    // Dash afterimage trail behind SERA to showcase agility
-    sera.afterimages.push(
-      {
-        x: 892,
-        y: STAGE.GROUND_Y,
-        facing: -1,
-        state: 'dash',
-        stateFrame: 6,
-        dashDir: -1,
-        fighterId: 'sera',
-        useAltPalette: false,
-        life: 6,
-        maxLife: 11,
-      },
-      {
-        x: 850,
-        y: STAGE.GROUND_Y,
-        facing: -1,
-        state: 'dash',
-        stateFrame: 9,
-        dashDir: -1,
-        fighterId: 'sera',
-        useAltPalette: false,
-        life: 9,
-        maxLife: 11,
-      }
-    );
-
-    spawnImpactSpark(match, 646, 456, 'hit', 1.26, '#ff982b');
-    spawnDustBurst(match, 434, STAGE.GROUND_Y, 9, -1);
-    spawnDustBurst(match, 822, STAGE.GROUND_Y, 8, 1);
-    spawnCallout(match, 646, 336, '2 HIT!', '#ffd559');
-    return match;
+export function buildShotScene(shotName, seed = 1) {
+  if (shotName === 'select') {
+    return {
+      screen: 'select',
+      mode: 'versus',
+      p1Id: 'bram',
+      p2Id: 'lira',
+      stageId: 'emberFoundry',
+    };
   }
 
-  if (shotName === 'bolt') {
-    match.round = 1;
-    match.wins = [0, 0];
+  if (shotName === 'cover') {
+    // BRAM vs LIRA mid-screen in Ember Foundry: Shoulder Charge clashing with Star Lance!
+    const match = createMatchState({
+      p1Id: 'bram',
+      p2Id: 'lira',
+      stageId: 'emberFoundry',
+      mode: 'versus',
+      seed,
+      p1Rounds: 1,
+      p2Rounds: 0,
+      roundNumber: 2,
+      skipIntro: true,
+    });
+    match.frameCount = 152;
+    match.timerFrames = 41 * 60;
+
+    const [bram, lira] = match.fighters;
+    bram.x = 480;
+    bram.y = FLOOR_Y;
+    bram.facing = 1;
+    bram.hp = 92;
+    bram.displayHp = 104;
+    bram.meter = 75;
+    bram.state = 'attack';
+    bram.moveId = 'charge';
+    bram.moveFrame = 15;
+    bram.comboCount = 3;
+    bram.comboDisplayTimer = 60;
+    bram.afterimages = [
+      { x: 405, y: FLOOR_Y, facing: 1, state: 'attack', moveId: 'charge', alpha: 0.55 },
+      { x: 335, y: FLOOR_Y, facing: 1, state: 'attack', moveId: 'charge', alpha: 0.34 },
+    ];
+
+    lira.x = 855;
+    lira.y = FLOOR_Y;
+    lira.facing = -1;
+    lira.hp = 52;
+    lira.displayHp = 66;
+    lira.meter = 55;
+    lira.state = 'attack';
+    lira.moveId = 'lance';
+    lira.moveFrame = 11;
+
+    const lanceMove = getMoveDef('lira', 'lance');
+    match.projectiles.push({
+      ownerSlot: 1,
+      fighterId: 'lira',
+      style: 'starLance',
+      x: 650,
+      y: FLOOR_Y - 122,
+      vx: -900,
+      vy: 0,
+      facing: -1,
+      radius: 20,
+      ttl: 70,
+      age: 8,
+      color: '#b47cff',
+      core: '#ffffff',
+      move: lanceMove,
+    });
+
+    // Dramatic Orbit Trap hovering above mid-arena for extra zoner visual depth
+    match.traps.push({
+      ownerSlot: 1,
+      x: 725,
+      y: FLOOR_Y - 246,
+      radius: 34,
+      ttl: 200,
+      armFrames: 18,
+      age: 42,
+      color: '#d4a6ff',
+      accent: '#7344c7',
+      move: getMoveDef('lira', 'trap'),
+    });
+
+    spawnSpark(match, 616, FLOOR_Y - 120, 'heavy', '#ffdd55', 28);
+    spawnSpark(match, 642, FLOOR_Y - 124, 'star', '#d4a6ff', 18);
+    spawnDust(match, 425, FLOOR_Y, -1, 12, '#e8b93c');
+    spawnCallout(match, 626, FLOOR_Y - 196, 'CLASH!', '#ffe566');
+
+    return { screen: 'fight', match, arcadeLadder: null };
+  }
+
+  if (shotName === 'arcade') {
+    // Arcade Mode Stage 2/3: RUKA vs SERA (CPU) in Frostspire Garden
+    // SERA fires Echo Bolt impacting RUKA's guard shield with bright block spark
+    const ladder = createArcadeLadder('ruka');
+    ladder.rungs[0] = {
+      ...ladder.rungs[0],
+      opponentId: 'bram',
+      stageId: 'echoCliffs',
+      cleared: true,
+    };
+    ladder.rungs[1] = {
+      ...ladder.rungs[1],
+      opponentId: 'sera',
+      stageId: 'frostspireGarden',
+      cleared: false,
+    };
+    ladder.rungs[2] = {
+      ...ladder.rungs[2],
+      opponentId: 'lira',
+      stageId: 'emberFoundry',
+      cleared: false,
+    };
+    ladder.currentRung = 1;
+
+    const match = createMatchState({
+      p1Id: 'ruka',
+      p2Id: 'sera',
+      stageId: 'frostspireGarden',
+      mode: 'arcade',
+      seed,
+      p1Rounds: 1,
+      p2Rounds: 0,
+      roundNumber: 2,
+      skipIntro: true,
+    });
+    match.frameCount = 198;
     match.timerFrames = 36 * 60;
-    match.time = 4.6;
 
-    ruka.x = 278;
-    ruka.y = STAGE.GROUND_Y;
+    const [ruka, sera] = match.fighters;
+    ruka.x = 375;
+    ruka.y = FLOOR_Y;
     ruka.facing = 1;
-    ruka.hp = 92;
-    ruka.trailHp = 98;
-    ruka.meter = 46;
+    ruka.hp = 88;
+    ruka.displayHp = 96;
+    ruka.meter = 64;
     ruka.state = 'block';
-    ruka.stateFrame = 10;
-    ruka.blockFlash = 8;
+    ruka.blockFlash = 10;
 
-    sera.x = 1002;
-    sera.y = STAGE.GROUND_Y;
+    sera.x = 915;
+    sera.y = FLOOR_Y;
     sera.facing = -1;
-    sera.hp = 72;
-    sera.trailHp = 72;
-    sera.meter = 24;
+    sera.hp = 64;
+    sera.displayHp = 75;
+    sera.meter = 38;
     sera.state = 'attack';
-    sera.activeMove = getMoveSpec(FIGHTER_ROSTER.sera, 'bolt');
-    sera.stateFrame = sera.activeMove.startup + 6;
+    sera.moveId = 'special';
+    sera.moveFrame = 12;
 
-    const pal = getFighterPalette(sera);
-    const boltMove = getMoveSpec(FIGHTER_ROSTER.sera, 'bolt');
+    const boltMove = getMoveDef('sera', 'special');
     match.projectiles.push({
       ownerSlot: 1,
       fighterId: 'sera',
-      x: 504,
-      y: STAGE.GROUND_Y - 140,
-      originX: 906,
-      vx: -boltMove.projectileSpeed,
+      style: 'galeBolt',
+      x: 525,
+      y: FLOOR_Y - 114,
+      vx: -780,
+      vy: 0,
       facing: -1,
-      radius: 30,
+      radius: 26,
+      ttl: 65,
+      age: 14,
+      color: '#34f0dc',
+      core: '#f4ffff',
       move: boltMove,
-      coreColor: pal.boltCore,
-      outerColor: pal.boltOuter,
-      frame: 14,
-      alive: true,
     });
 
-    spawnImpactSpark(match, 392, STAGE.GROUND_Y - 140, 'block', 1.18, '#59f2ff');
-    spawnDustBurst(match, 256, STAGE.GROUND_Y, 8, -1);
-    spawnDustBurst(match, 1016, STAGE.GROUND_Y, 7, 1);
-    spawnCallout(match, 392, STAGE.GROUND_Y - 236, 'BLOCK!', '#7af7ff');
-    return match;
+    spawnSpark(match, 466, FLOOR_Y - 114, 'block', '#7ef4ff', 22);
+    spawnCallout(match, 452, FLOOR_Y - 210, 'GUARD!', '#8ef5ff');
+    spawnDust(match, 340, FLOOR_Y, -1, 10, '#c8ecff');
+
+    return { screen: 'fight', match, arcadeLadder: ladder };
   }
 
-  if (shotName === 'sweep') {
-    match.round = 1;
-    match.wins = [0, 0];
-    match.timerFrames = 29 * 60;
-    match.time = 5.4;
+  if (shotName === 'ko') {
+    // Round End KO in Echo Cliffs: BRAM victorious pose, LIRA floored, health empty, K.O.! banner
+    const match = createMatchState({
+      p1Id: 'bram',
+      p2Id: 'lira',
+      stageId: 'echoCliffs',
+      mode: 'versus',
+      seed,
+      p1Rounds: 2,
+      p2Rounds: 1,
+      roundNumber: 3,
+      skipIntro: true,
+    });
+    match.frameCount = 240;
+    match.timerFrames = 23 * 60;
+    match.phase = 'ko';
+    match.phaseTimer = 95;
+    match.winnerSlot = 0;
+    match.endReason = 'KO';
 
-    ruka.x = 474;
-    ruka.y = STAGE.GROUND_Y;
-    ruka.facing = 1;
-    ruka.hp = 78;
-    ruka.trailHp = 78;
-    ruka.meter = 82;
-    ruka.state = 'attack';
-    ruka.activeMove = getMoveSpec(FIGHTER_ROSTER.ruka, 'sweep');
-    ruka.stateFrame = ruka.activeMove.startup + 3;
+    const [bram, lira] = match.fighters;
+    bram.x = 445;
+    bram.y = FLOOR_Y;
+    bram.facing = 1;
+    bram.hp = 68;
+    bram.displayHp = 68;
+    bram.meter = 100;
+    bram.state = 'victory';
 
-    sera.x = 796;
-    sera.y = STAGE.GROUND_Y - 56;
-    sera.facing = -1;
-    sera.hp = 24;
-    sera.trailHp = 44;
-    sera.meter = 62;
-    sera.state = 'knockdown';
-    sera.stateFrame = 6;
-    sera.hitFlash = 3;
+    lira.x = 855;
+    lira.y = FLOOR_Y;
+    lira.facing = -1;
+    lira.hp = 0;
+    lira.displayHp = 0;
+    lira.meter = 45;
+    lira.state = 'ko';
 
-    spawnImpactSpark(match, 678, STAGE.GROUND_Y - 30, 'hit', 1.16, '#ff9429');
-    spawnDustBurst(match, 672, STAGE.GROUND_Y, 15, 1);
-    spawnDustBurst(match, 488, STAGE.GROUND_Y, 6, -1);
-    spawnCallout(match, 782, STAGE.GROUND_Y - 210, 'KNOCKDOWN!', '#ff9d3b');
-    return match;
+    spawnSpark(match, 835, FLOOR_Y - 46, 'heavy', '#ffd654', 26);
+    spawnDust(match, 855, FLOOR_Y, 1, 16, '#d4b8e8');
+
+    return { screen: 'fight', match, arcadeLadder: null };
   }
 
-  // Default / 'ko': Round ends with decisive K.O.! banner and winner pose
-  match.round = 1;
-  match.wins = [1, 0];
-  match.timerFrames = 19 * 60;
-  match.phase = 'roundEnd';
-  match.phaseFrame = 54;
-  match.roundWinner = 0;
-  match.endReason = 'K.O.!';
-  match.time = 7.2;
-
-  ruka.x = 436;
-  ruka.y = STAGE.GROUND_Y;
-  ruka.facing = 1;
-  ruka.hp = 64;
-  ruka.trailHp = 64;
-  ruka.meter = 92;
-  ruka.state = 'victory';
-  ruka.stateFrame = 42;
-
-  sera.x = 840;
-  sera.y = STAGE.GROUND_Y;
-  sera.facing = -1;
-  sera.hp = 0;
-  sera.trailHp = 0;
-  sera.meter = 40;
-  sera.state = 'ko';
-  sera.stateFrame = 46;
-
-  spawnDustBurst(match, 840, STAGE.GROUND_Y, 12, 1);
-  return match;
+  return null;
 }

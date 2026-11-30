@@ -1,9 +1,7 @@
-/**
- * Deterministic 32-bit PRNG (Mulberry32) used for reproducible particles,
- * torch flicker, and deterministic screenshot scenes.
- */
-export function createSeededRng(seed = 1) {
-  let state = (seed >>> 0) || 1;
+// Deterministic seeded PRNG (Mulberry32) used for visual effects, AI variance, and reproducible shots.
+
+export function createRng(seed = 1) {
+  let state = (Number(seed) >>> 0) || 1;
 
   function next() {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -12,16 +10,22 @@ export function createSeededRng(seed = 1) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
 
-  return {
-    next,
-    range(min, max) {
-      return min + next() * (max - min);
-    },
-    int(min, max) {
-      return Math.floor(min + next() * (max - min + 1));
-    },
-    pick(list) {
-      return list[Math.floor(next() * list.length)];
-    },
-  };
+  function range(min, max) {
+    return min + next() * (max - min);
+  }
+
+  function int(min, max) {
+    return Math.floor(range(min, max + 1));
+  }
+
+  function pick(items) {
+    if (!items || items.length === 0) return undefined;
+    return items[Math.floor(next() * items.length)];
+  }
+
+  function chance(probability) {
+    return next() < probability;
+  }
+
+  return { next, range, int, pick, chance };
 }

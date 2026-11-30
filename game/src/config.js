@@ -1,66 +1,54 @@
-export const STAGE = {
-  WIDTH: 1280,
-  HEIGHT: 720,
-  GROUND_Y: 590,
-  LEFT_WALL: 92,
-  RIGHT_WALL: 1188,
-  MIN_FIGHTER_GAP: 72,
-  SPAWN_P1_X: 390,
-  SPAWN_P2_X: 890,
-};
+// Core arena geometry, physics, round rules, and combat tuning constants for ECHO ARENA v2.
 
-export const MATCH = {
-  ROUNDS_TO_WIN: 2,
-  ROUND_SECONDS: 60,
-  FIXED_DT: 1 / 60,
-  INTRO_FRAMES: 92,
-  ROUND_END_FRAMES: 150,
-  KO_SLOWMO_FRAMES: 48,
-  KO_SLOWMO_SCALE: 0.25,
-  INPUT_BUFFER_FRAMES: 9,
-  DOUBLE_TAP_WINDOW_FRAMES: 15,
-};
+export const GAME_WIDTH = 1280;
+export const GAME_HEIGHT = 720;
+export const FLOOR_Y = 602;
+export const STAGE_LEFT = 86;
+export const STAGE_RIGHT = 1194;
 
-export const PHYSICS = {
-  GRAVITY: 2450,
-  GROUND_FRICTION: 0.82,
-  AIR_DRAG: 0.96,
-  KNOCKBACK_DECAY: 0.86,
-  DASH_DURATION: 13,
-  DASH_COOLDOWN: 22,
-  KNOCKDOWN_FRAMES: 44,
-  WAKEUP_INVULN_FRAMES: 16,
-};
+export const FIXED_DT = 1 / 60;
+export const ROUND_TIME_SECONDS = 60;
+export const ROUNDS_TO_WIN = 2;
 
-export const METER = {
-  MAX: 100,
-  BOLT_COST: 50,
-  GAIN_HIT_ATTACKER: 14,
-  GAIN_HIT_DEFENDER: 9,
-  GAIN_BLOCK_ATTACKER: 6,
-  GAIN_BLOCK_DEFENDER: 12,
-  GAIN_WHIFF: 2,
-};
+export const GRAVITY = 2350;
+export const AIR_FRICTION = 0.96;
+export const GROUND_FRICTION = 0.78;
+export const PUSHBOX_SEPARATION = 0.52;
 
-export const PALETTE = {
-  SKY_TOP: '#12152b',
-  SKY_MID: '#2b2248',
-  SKY_HORIZON: '#8f4350',
-  SKY_GLOW: '#e88254',
-  MOON_CORE: '#fff3d6',
-  MOON_HALO: 'rgba(255, 208, 138, 0.22)',
-  STONE_FLOOR: '#262335',
-  STONE_TOP: '#3b354d',
-  RUNE_GLOW: '#ff9642',
-  HUD_BG: 'rgba(13, 14, 26, 0.84)',
-  HUD_BORDER: '#4d4868',
-  HP_P1_TOP: '#ff9b3d',
-  HP_P1_BOT: '#d9481c',
-  HP_P2_TOP: '#38e8d6',
-  HP_P2_BOT: '#0f94a8',
-  HP_TRAIL: '#ffe26a',
-  METER_FILL: '#49e6ff',
-  METER_READY: '#ffd24d',
-  TEXT_LIGHT: '#f8f5ec',
-  TEXT_GOLD: '#ffd559',
+export const DASH_DOUBLE_TAP_MS = 230;
+export const INPUT_BUFFER_FRAMES = 8;
+
+export const METER_MAX = 100;
+export const METER_GAIN_HIT = 11;
+export const METER_GAIN_HURT = 8;
+export const METER_GAIN_BLOCK = 10;
+export const METER_GAIN_WHIFF = 2;
+
+export const CHIP_DAMAGE_RATIO = 0.16;
+export const COMBO_SCALING_STEP = 0.12;
+export const COMBO_SCALING_FLOOR = 0.45;
+
+export const HITSTOP_LIGHT = 4;
+export const HITSTOP_MEDIUM = 6;
+export const HITSTOP_HEAVY = 9;
+export const HITSTOP_KO = 28;
+
+export const KO_SLOWMO_FRAMES = 54;
+export const KO_SLOWMO_SCALE = 0.24;
+export const ROUND_INTRO_FRAMES = 96;
+export const ROUND_END_FRAMES = 140;
+
+export const HUD_COLORS = {
+  p1HealthTop: '#ff9642',
+  p1HealthBottom: '#e0421c',
+  p2HealthTop: '#4ee6d4',
+  p2HealthBottom: '#1c96a8',
+  drainBar: '#ffe784',
+  healthBg: '#151220',
+  meterReady: '#ffd659',
+  meterCharge: '#4ecbff',
+  meterMax: '#ff6ae6',
+  timerText: '#fff8e8',
+  pipActive: '#ffd447',
+  pipEmpty: '#2d293e',
 };

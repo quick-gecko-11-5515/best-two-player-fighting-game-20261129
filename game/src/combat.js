@@ -1,632 +1,1033 @@
-/**
- * Core fighting simulation: fighter state machines, hitbox/hurtbox resolution,
- * blocking, hitstop, Echo Bolt projectiles, knockdowns, particles, round timer,
- * and best-of-3 round scoring.
- */
+// Core combat simulation: fighter state, movement, hitboxes, super armor, command grabs,
+// projectiles, orbit traps, hitstop, screen shake, combo scaling, and round lifecycle.
 
-import { STAGE, MATCH, PHYSICS, METER } from './config.js';
-import { FIGHTER_ROSTER, getFighterPalette } from './fighters.js';
-import { getMoveSpec } from './moves.js';
-import { createSeededRng } from './random.js';
+import {
+  AIR_FRICTION,
+  CHIP_DAMAGE_RATIO,
+  COMBO_SCALING_FLOOR,
+  COMBO_SCALING_STEP,
+  FIXED_DT,
+  FLOOR_Y,
+  GRAVITY,
+  GROUND_FRICTION,
+  HITSTOP_KO,
+  KO_SLOWMO_FRAMES,
+  KO_SLOWMO_SCALE,
+  METER_GAIN_BLOCK,
+  METER_GAIN_HIT,
+  METER_GAIN_HURT,
+  METER_GAIN_WHIFF,
+  METER_MAX,
+  PUSHBOX_SEPARATION,
+  ROUND_END_FRAMES,
+  ROUND_INTRO_FRAMES,
+  ROUND_TIME_SECONDS,
+  ROUNDS_TO_WIN,
+  STAGE_LEFT,
+  STAGE_RIGHT,
+} from './config.js';
+import { getFighterDef, getFighterPalette } from './fighters.js';
+import { getMoveDef, resolveSpecialMoveId } from './moves.js';
+import { createRng } from './random.js';
 
-export function createFighterState(slot, fighterId, useAltPalette = false) {
-  const spec = FIGHTER_ROSTER[fighterId];
-  const isP1 = slot === 0;
+export function createFighterState(slot, fighterId, x, facing, useAltPalette = false) {
+  const def = getFighterDef(fighterId);
   return {
     slot,
-    fighterId,
-    name: spec.name,
+    id: def.id,
+    name: def.name,
+    def,
+    palette: getFighterPalette(def.id, useAltPalette),
     useAltPalette,
-    x: isP1 ? STAGE.SPAWN_P1_X : STAGE.SPAWN_P2_X,
-    y: STAGE.GROUND_Y,
+    x,
+    y: FLOOR_Y,
     vx: 0,
     vy: 0,
-    facing: isP1 ? 1 : -1,
-    hp: spec.maxHp,
-    maxHp: spec.maxHp,
-    trailHp: spec.maxHp,
+    facing,
+    hp: def.maxHp,
+    displayHp: def.maxHp,
+    maxHp: def.maxHp,
     meter: 25,
-    state: 'idle',
-    stateFrame: 0,
-    activeMove: null,
-    moveHitConnected: false,
-    dashDir: 0,
+    state: 'idle', // idle | walk | jump | dash | block | attack | grabHold | hit | knockdown | ko | victory
+    stateTimer: 0,
+    jumpsUsed: 0,
     dashCooldown: 0,
-    stunFrames: 0,
-    invulnFrames: 0,
+    dashDir: 0,
+    moveId: null,
+    moveFrame: 0,
+    moveHasHit: false,
+    armorFlash: 0,
     hitFlash: 0,
     blockFlash: 0,
+    comboHitsTaken: 0,
     comboCount: 0,
-    comboTimer: 0,
+    comboDisplayTimer: 0,
+    invulnFrames: 0,
+    grabTargetSlot: -1,
+    animPhase: slot * 1.7,
+    scarfHistory: Array.from({ length: 7 }, () => ({ x, y: FLOOR_Y - 110 })),
     afterimages: [],
+    damageScale: 1,
   };
 }
 
-export function createMatchState(p1Id = 'ruka', p2Id = 'sera', seed = 1) {
+export function createMatchState({
+  p1Id = 'ruka',
+  p2Id = 'sera',
+  stageId = 'echoCliffs',
+  mode = 'versus',
+  seed = 1,
+  p1Rounds = 0,
+  p2Rounds = 0,
+  roundNumber = 1,
+  p2DamageScale = 1,
+  skipIntro = false,
+} = {}) {
   const mirror = p1Id === p2Id;
+  const p1 = createFighterState(0, p1Id, 380, 1, false);
+  const p2 = createFighterState(1, p2Id, 900, -1, mirror);
+  p2.damageScale = p2DamageScale;
+
   return {
+    mode,
+    stageId,
     seed,
-    rng: createSeededRng(seed),
-    round: 1,
-    wins: [0, 0],
-    timerFrames: MATCH.ROUND_SECONDS * 60,
-    phase: 'intro', // 'intro' | 'fight' | 'roundEnd' | 'matchEnd'
-    phaseFrame: 0,
-    roundWinner: -1, // 0, 1, or 2 (draw)
-    endReason: '', // 'K.O.!' | 'TIME UP'
-    hitstopFrames: 0,
-    slowmoFrames: 0,
-    slowmoAccum: 0,
-    shakeFrames: 0,
-    shakePower: 0,
-    time: 0,
-    fighters: [
-      createFighterState(0, p1Id, false),
-      createFighterState(1, p2Id, mirror),
-    ],
+    rng: createRng(seed),
+    roundNumber,
+    p1Rounds,
+    p2Rounds,
+    roundsToWin: ROUNDS_TO_WIN,
+    timerFrames: ROUND_TIME_SECONDS * 60,
+    phase: skipIntro ? 'fight' : 'intro', // intro | fight | ko | roundEnd | matchEnd
+    phaseTimer: skipIntro ? 0 : ROUND_INTRO_FRAMES,
+    winnerSlot: -1, // 0, 1, or 2 (draw)
+    matchWinnerSlot: -1,
+    endReason: '', // 'KO' | 'TIME UP'
+    fighters: [p1, p2],
     projectiles: [],
+    traps: [],
     sparks: [],
-    dust: [],
+    particles: [],
     callouts: [],
+    hitstop: 0,
+    slowmoFrames: 0,
+    shakePower: 0,
+    shakeX: 0,
+    shakeY: 0,
+    frameCount: 0,
+    trainingAutoMeter: mode === 'training',
+    lastHitInfo: null,
   };
 }
 
-export function resetForNextRound(match) {
-  const p1Id = match.fighters[0].fighterId;
-  const p2Id = match.fighters[1].fighterId;
-  const mirror = p1Id === p2Id;
-  match.round += 1;
-  match.timerFrames = MATCH.ROUND_SECONDS * 60;
-  match.phase = 'intro';
-  match.phaseFrame = 0;
-  match.roundWinner = -1;
-  match.endReason = '';
-  match.hitstopFrames = 0;
-  match.slowmoFrames = 0;
-  match.shakeFrames = 0;
-  match.shakePower = 0;
-  match.projectiles = [];
-  match.sparks = [];
-  match.dust = [];
-  match.callouts = [];
-  match.fighters = [
-    createFighterState(0, p1Id, false),
-    createFighterState(1, p2Id, mirror),
-  ];
-}
+export function resetRoundState(match, skipIntro = false) {
+  const p1 = match.fighters[0];
+  const p2 = match.fighters[1];
+  const mirror = p1.id === p2.id;
+  const p2Scale = p2.damageScale;
 
-function getHurtbox(fighter) {
-  const spec = FIGHTER_ROSTER[fighter.fighterId];
-  const crouched = fighter.state === 'attack' && fighter.activeMove?.id === 'sweep';
-  const h = crouched ? spec.hurtHeight * 0.62 : spec.hurtHeight;
-  const w = spec.hurtWidth;
-  return {
-    x: fighter.x - w * 0.5,
-    y: fighter.y - h,
-    w,
-    h,
-  };
-}
-
-function getAttackHitbox(fighter) {
-  const move = fighter.activeMove;
-  if (!move || move.id === 'bolt') return null;
-  const f = fighter.stateFrame;
-  if (f < move.startup || f >= move.startup + move.active) return null;
-
-  const reachStart = 18;
-  const reachEnd = move.range;
-  const x1 = fighter.facing > 0 ? fighter.x + reachStart : fighter.x - reachEnd;
-  const width = reachEnd - reachStart;
-  const y1 = fighter.y - move.heightOffset - move.boxHeight * 0.5;
-  return { x: x1, y: y1, w: width, h: move.boxHeight };
-}
-
-function rectsOverlap(a, b) {
-  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-}
-
-export function spawnImpactSpark(match, x, y, type, scale = 1, color = '#ffb43b') {
-  const count = type === 'block' ? 12 : Math.round(14 * scale);
-  const rays = [];
-  for (let i = 0; i < count; i++) {
-    const angle = (Math.PI * 2 * i) / count + match.rng.range(-0.22, 0.22);
-    const speed = match.rng.range(240, 660) * scale;
-    rays.push({
-      angle,
-      len: match.rng.range(34, 88) * scale,
-      speed,
-      dist: match.rng.range(6, 18),
-      width: match.rng.range(2.5, 5.5) * scale,
-    });
+  match.fighters[0] = createFighterState(0, p1.id, 380, 1, false);
+  match.fighters[1] = createFighterState(1, p2.id, 900, -1, mirror);
+  match.fighters[1].damageScale = p2Scale;
+  if (match.mode === 'training') {
+    match.fighters[0].meter = METER_MAX;
+    match.fighters[1].meter = METER_MAX;
   }
+
+  match.timerFrames = ROUND_TIME_SECONDS * 60;
+  match.phase = skipIntro ? 'fight' : 'intro';
+  match.phaseTimer = skipIntro ? 0 : ROUND_INTRO_FRAMES;
+  match.winnerSlot = -1;
+  match.endReason = '';
+  match.projectiles = [];
+  match.traps = [];
+  match.sparks = [];
+  match.particles = [];
+  match.callouts = [];
+  match.hitstop = 0;
+  match.slowmoFrames = 0;
+  match.shakePower = 0;
+  match.shakeX = 0;
+  match.shakeY = 0;
+}
+
+export function resetTrainingPositions(match) {
+  const [p1, p2] = match.fighters;
+  p1.x = 400;
+  p1.y = FLOOR_Y;
+  p1.vx = 0;
+  p1.vy = 0;
+  p1.facing = 1;
+  p1.hp = p1.maxHp;
+  p1.displayHp = p1.maxHp;
+  p1.meter = METER_MAX;
+  p1.state = 'idle';
+  p1.moveId = null;
+
+  p2.x = 880;
+  p2.y = FLOOR_Y;
+  p2.vx = 0;
+  p2.vy = 0;
+  p2.facing = -1;
+  p2.hp = p2.maxHp;
+  p2.displayHp = p2.maxHp;
+  p2.meter = METER_MAX;
+  p2.state = 'idle';
+  p2.moveId = null;
+
+  match.projectiles = [];
+  match.traps = [];
+  match.callouts = [];
+}
+
+function addMeter(fighter, amount) {
+  fighter.meter = Math.min(METER_MAX, Math.max(0, fighter.meter + amount));
+}
+
+export function spawnSpark(match, x, y, type, color, count = 14) {
   match.sparks.push({
     x,
     y,
-    type, // 'hit' | 'block' | 'clash'
-    scale,
+    type, // 'hit' | 'heavy' | 'block' | 'armor' | 'grab' | 'star'
     color,
     frame: 0,
-    maxFrames: type === 'block' ? 14 : 16,
-    rays,
+    maxFrames: type === 'heavy' || type === 'grab' ? 20 : 14,
+    angle: match.rng.range(0, Math.PI * 2),
   });
-}
 
-export function spawnDustBurst(match, x, y, count = 8, dir = 0) {
   for (let i = 0; i < count; i++) {
-    match.dust.push({
-      x: x + match.rng.range(-24, 24),
-      y: y - match.rng.range(2, 16),
-      vx: dir * match.rng.range(80, 220) + match.rng.range(-120, 120),
-      vy: -match.rng.range(40, 165),
-      radius: match.rng.range(10, 26),
-      frame: 0,
-      maxFrames: match.rng.int(18, 32),
+    const ang = match.rng.range(0, Math.PI * 2);
+    const spd = match.rng.range(160, type === 'heavy' || type === 'grab' ? 680 : 440);
+    match.particles.push({
+      x,
+      y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 60,
+      size: match.rng.range(2.5, type === 'heavy' ? 7 : 5),
+      color: i % 3 === 0 ? '#ffffff' : color,
+      life: 0,
+      maxLife: match.rng.int(12, 24),
+      gravity: 650,
+      kind: 'spark',
     });
   }
 }
 
-export function spawnCallout(match, x, y, text, color) {
+export function spawnDust(match, x, y, dir = 0, count = 7, color = '#cfc4b4') {
+  for (let i = 0; i < count; i++) {
+    match.particles.push({
+      x: x + match.rng.range(-18, 18),
+      y: y - match.rng.range(2, 10),
+      vx: dir * match.rng.range(40, 160) + match.rng.range(-90, 90),
+      vy: -match.rng.range(40, 150),
+      size: match.rng.range(6, 15),
+      color,
+      life: 0,
+      maxLife: match.rng.int(18, 32),
+      gravity: -20,
+      kind: 'dust',
+    });
+  }
+}
+
+export function spawnCallout(match, x, y, text, color = '#ffe566') {
   match.callouts.push({
     x,
     y,
     text,
     color,
-    frame: 0,
-    maxFrames: 36,
+    life: 0,
+    maxLife: 42,
   });
 }
 
-function addMeter(fighter, amount) {
-  fighter.meter = Math.min(METER.MAX, Math.max(0, fighter.meter + amount));
+function getHurtbox(fighter) {
+  const crouchScale = fighter.state === 'knockdown' || fighter.state === 'ko' ? 0.35 : 1;
+  const h = fighter.def.height * crouchScale;
+  const w = fighter.def.width * 0.86;
+  return {
+    left: fighter.x - w / 2,
+    right: fighter.x + w / 2,
+    top: fighter.y - h,
+    bottom: fighter.y,
+  };
 }
 
-function canAcceptAction(fighter) {
-  return fighter.state === 'idle' || fighter.state === 'walk' || fighter.state === 'block';
+function getMoveHitbox(fighter, move) {
+  const dir = fighter.facing;
+  const startX = fighter.x + dir * (fighter.def.width * 0.25);
+  const endX = fighter.x + dir * move.range;
+  const left = Math.min(startX, endX);
+  const right = Math.max(startX, endX);
+  const cy = fighter.y + move.yOffset;
+  return {
+    left,
+    right,
+    top: cy - move.height / 2,
+    bottom: cy + move.height / 2,
+  };
+}
+
+function boxesOverlap(a, b) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+function isArmored(fighter) {
+  if (fighter.state !== 'attack' || !fighter.moveId) return false;
+  const move = getMoveDef(fighter.id, fighter.moveId);
+  if (!move || !move.armorFrames) return false;
+  return fighter.moveFrame >= move.armorFrames[0] && fighter.moveFrame <= move.armorFrames[1];
 }
 
 function startMove(match, fighter, moveId, audio) {
-  const spec = FIGHTER_ROSTER[fighter.fighterId];
-  const move = getMoveSpec(spec, moveId);
+  const move = getMoveDef(fighter.id, moveId);
   if (!move) return false;
-  if (move.meterCost > 0 && fighter.meter < move.meterCost) return false;
+  if (fighter.meter < (move.meterCost || 0)) return false;
 
-  fighter.meter -= move.meterCost;
+  fighter.meter -= move.meterCost || 0;
   fighter.state = 'attack';
-  fighter.stateFrame = 0;
-  fighter.activeMove = move;
-  fighter.moveHitConnected = false;
-  fighter.vx = fighter.facing * move.lungeSpeed;
-  addMeter(fighter, METER.GAIN_WHIFF);
-  audio?.playWhoosh(moveId);
+  fighter.moveId = moveId;
+  fighter.moveFrame = 0;
+  fighter.moveHasHit = false;
+  fighter.stateTimer = move.startup + move.active + move.recovery;
+  addMeter(fighter, METER_GAIN_WHIFF);
+
+  if (move.lungeSpeed) {
+    fighter.vx = fighter.facing * move.lungeSpeed;
+  } else if (fighter.y >= FLOOR_Y) {
+    fighter.vx *= 0.25;
+  }
+
+  if (audio) {
+    if (move.kind === 'projectile' || move.kind === 'trap' || move.kind === 'starfall') {
+      audio.play(move.sound || 'bolt');
+    } else {
+      audio.play('whoosh');
+    }
+  }
   return true;
 }
 
-function spawnEchoBolt(match, shooter, move, audio) {
-  const pal = getFighterPalette(shooter);
-  const startX = shooter.x + shooter.facing * 98;
-  const startY = shooter.y - 138;
-  match.projectiles.push({
-    ownerSlot: shooter.slot,
-    fighterId: shooter.fighterId,
-    x: startX,
-    y: startY,
-    originX: startX,
-    vx: shooter.facing * move.projectileSpeed,
-    facing: shooter.facing,
-    radius: move.projectileRadius,
-    move,
-    coreColor: pal.boltCore,
-    outerColor: pal.boltOuter,
-    frame: 0,
-    alive: true,
-  });
-  spawnDustBurst(match, shooter.x, STAGE.GROUND_Y, 5, -shooter.facing);
-  audio?.playBoltCast();
+function canCancelCurrentMove(fighter, nextMoveId) {
+  if (fighter.state !== 'attack' || !fighter.moveHasHit || !fighter.moveId) return false;
+  const current = getMoveDef(fighter.id, fighter.moveId);
+  if (!current || !current.cancelInto) return false;
+  return current.cancelInto.includes(nextMoveId);
 }
 
-function applyHitToDefender(match, attacker, defender, move, hitX, hitY, audio) {
-  const isBlocking =
+function applyDamage(match, attacker, defender, move, impactX, impactY, audio, sourceKind = 'strike') {
+  const isGrab = move.kind === 'grab';
+  const blocking =
+    !isGrab &&
+    !move.unblockable &&
     defender.state === 'block' &&
-    defender.y >= STAGE.GROUND_Y - 2 &&
-    defender.facing !== attacker.facing;
+    defender.y >= FLOOR_Y;
 
-  if (isBlocking) {
-    const chip = Math.min(Math.max(0, defender.hp - 1), move.chipDamage);
+  if (blocking) {
+    const chip = Math.max(1, Math.round(move.damage * CHIP_DAMAGE_RATIO * attacker.damageScale));
     defender.hp = Math.max(1, defender.hp - chip);
-    defender.stunFrames = move.blockstun;
+    defender.stateTimer = Math.max(defender.stateTimer, move.blockstun);
     defender.blockFlash = 10;
-    defender.vx = attacker.facing * move.knockbackX * 0.62;
-    addMeter(attacker, METER.GAIN_BLOCK_ATTACKER);
-    addMeter(defender, METER.GAIN_BLOCK_DEFENDER);
-    match.hitstopFrames = Math.max(match.hitstopFrames, Math.max(3, move.hitstop - 1));
-    match.shakeFrames = Math.max(match.shakeFrames, 5);
-    match.shakePower = Math.max(match.shakePower, move.shake * 0.45);
-    spawnImpactSpark(match, hitX, hitY, 'block', Math.max(1, move.sparkScale * 0.9), '#6ff4ff');
-    spawnCallout(match, hitX, hitY - 48, 'BLOCK!', '#7af7ff');
-    audio?.playBlock();
+    defender.vx = attacker.facing * move.knockbackX * 0.55;
+    addMeter(defender, METER_GAIN_BLOCK);
+    addMeter(attacker, Math.round(METER_GAIN_HIT * 0.45));
+    match.hitstop = Math.max(match.hitstop, Math.max(3, Math.floor((move.hitstop || 5) * 0.7)));
+    match.shakePower = Math.max(match.shakePower, 3);
+    spawnSpark(match, impactX, impactY, 'block', '#78e8ff', 10);
+    spawnCallout(match, impactX, impactY - 38, 'GUARD', '#78f0ff');
+    if (audio) audio.play('block');
+    match.lastHitInfo = { attacker: attacker.slot, move: move.name, damage: chip, blocked: true };
     return;
   }
 
-  defender.hp = Math.max(0, defender.hp - move.damage);
-  defender.hitFlash = 8;
-  defender.activeMove = null;
-  defender.vx = attacker.facing * move.knockbackX;
-  defender.vy = move.knockbackY;
-  addMeter(attacker, METER.GAIN_HIT_ATTACKER);
-  addMeter(defender, METER.GAIN_HIT_DEFENDER);
-
-  attacker.comboCount += 1;
-  attacker.comboTimer = 78;
-
-  match.hitstopFrames = Math.max(match.hitstopFrames, move.hitstop);
-  match.shakeFrames = Math.max(match.shakeFrames, move.id === 'heavy' ? 12 : 7);
-  match.shakePower = Math.max(match.shakePower, move.shake);
-
-  const pal = getFighterPalette(attacker);
-  spawnImpactSpark(match, hitX, hitY, 'hit', move.sparkScale, pal.accent);
-
-  if (defender.hp <= 0) {
-    defender.state = 'ko';
-    defender.stateFrame = 0;
-    defender.vy = -340;
-    defender.vx = attacker.facing * 420;
-    match.slowmoFrames = MATCH.KO_SLOWMO_FRAMES;
-    match.shakeFrames = 20;
-    match.shakePower = 18;
-    spawnDustBurst(match, defender.x, STAGE.GROUND_Y, 14, attacker.facing);
-    audio?.playKo();
-    finishRound(match, attacker.slot, 'K.O.!');
+  // Super Armor check (Bram heavy / Shoulder Charge windup)
+  if (!isGrab && isArmored(defender)) {
+    const armorDmg = Math.max(2, Math.round(move.damage * 0.5 * attacker.damageScale));
+    defender.hp = Math.max(1, defender.hp - armorDmg);
+    defender.armorFlash = 14;
+    addMeter(defender, METER_GAIN_HURT);
+    match.hitstop = Math.max(match.hitstop, 5);
+    match.shakePower = Math.max(match.shakePower, 5);
+    spawnSpark(match, impactX, impactY, 'armor', '#ffe066', 14);
+    spawnCallout(match, defender.x, defender.y - defender.def.height - 16, 'ARMOR!', '#ffe066');
+    if (audio) audio.play('armor');
+    match.lastHitInfo = { attacker: attacker.slot, move: move.name, damage: armorDmg, armored: true };
     return;
   }
 
-  if (move.knockdown) {
+  // Combo scaling
+  const scale = Math.max(
+    COMBO_SCALING_FLOOR,
+    1 - defender.comboHitsTaken * COMBO_SCALING_STEP
+  );
+  const dmg = Math.max(1, Math.round(move.damage * scale * attacker.damageScale));
+  defender.hp = Math.max(0, defender.hp - dmg);
+  defender.hitFlash = 10;
+  defender.comboHitsTaken += 1;
+  attacker.comboCount = defender.comboHitsTaken;
+  attacker.comboDisplayTimer = 75;
+
+  addMeter(attacker, METER_GAIN_HIT);
+  addMeter(defender, METER_GAIN_HURT);
+
+  const knockScale = 1 / defender.def.weight;
+  defender.vx = attacker.facing * move.knockbackX * knockScale;
+  if (move.knockbackY) {
+    defender.vy = move.knockbackY;
+    defender.y = Math.min(defender.y, FLOOR_Y - 2);
+  }
+
+  if (isGrab) {
+    // Iron Grasp slam lift & bounce!
+    defender.x = Math.max(STAGE_LEFT + 40, Math.min(STAGE_RIGHT - 40, attacker.x + attacker.facing * 94));
+    defender.y = FLOOR_Y - 12;
+    defender.vy = -420;
     defender.state = 'knockdown';
-    defender.stateFrame = 0;
-    defender.stunFrames = PHYSICS.KNOCKDOWN_FRAMES;
-    spawnDustBurst(match, defender.x, STAGE.GROUND_Y, 12, attacker.facing);
-    spawnCallout(match, defender.x, defender.y - 165, 'KNOCKDOWN!', '#ff9d3b');
+    defender.stateTimer = 46;
+    spawnSpark(match, defender.x, FLOOR_Y - 28, 'grab', '#ffd654', 24);
+    spawnDust(match, defender.x, FLOOR_Y, attacker.facing, 14, '#d9c8a9');
+    spawnCallout(match, defender.x, FLOOR_Y - 125, 'IRON GRASP!', '#ffd654');
+  } else if (move.knockdown) {
+    defender.state = 'knockdown';
+    defender.stateTimer = Math.max(30, move.hitstun);
+    spawnDust(match, defender.x, FLOOR_Y, attacker.facing, 9, '#cfc4b4');
   } else {
     defender.state = 'hit';
-    defender.stateFrame = 0;
-    defender.stunFrames = move.hitstun;
+    defender.stateTimer = move.hitstun;
   }
 
-  if (attacker.comboCount >= 2) {
-    spawnCallout(match, hitX, hitY - 58, `${attacker.comboCount} HIT!`, '#ffd559');
-  }
+  defender.moveId = null;
+  defender.moveFrame = 0;
 
-  audio?.playHit(move.id);
+  const sparkType = isGrab
+    ? 'grab'
+    : sourceKind === 'star'
+      ? 'star'
+      : move.damage >= 16
+        ? 'heavy'
+        : 'hit';
+  spawnSpark(
+    match,
+    impactX,
+    impactY,
+    sparkType,
+    attacker.palette.spark,
+    sparkType === 'heavy' || sparkType === 'grab' ? 22 : 14
+  );
+
+  match.hitstop = Math.max(match.hitstop, move.hitstop || 5);
+  match.shakePower = Math.max(match.shakePower, move.shake || (move.damage >= 15 ? 9 : 4));
+
+  if (audio) audio.play(move.sound || 'hitMed');
+
+  match.lastHitInfo = {
+    attacker: attacker.slot,
+    move: move.name,
+    damage: dmg,
+    blocked: false,
+    combo: attacker.comboCount,
+  };
+
+  if (defender.hp <= 0) {
+    if (match.mode === 'training') {
+      // Training dummy regenerates automatically instead of ending the session
+      defender.hp = defender.maxHp;
+      defender.displayHp = defender.maxHp;
+      spawnCallout(match, defender.x, defender.y - 140, 'RESET HP', '#7ef7d4');
+    } else {
+      triggerKO(match, attacker.slot, defender.slot, audio);
+    }
+  }
 }
 
-function finishRound(match, winnerSlot, reason) {
-  if (match.phase === 'roundEnd' || match.phase === 'matchEnd') return;
+function triggerKO(match, winnerSlot, loserSlot, audio) {
+  const winner = match.fighters[winnerSlot];
+  const loser = match.fighters[loserSlot];
+  match.phase = 'ko';
+  match.phaseTimer = ROUND_END_FRAMES;
+  match.winnerSlot = winnerSlot;
+  match.endReason = 'KO';
+  match.hitstop = HITSTOP_KO;
+  match.slowmoFrames = KO_SLOWMO_FRAMES;
+  match.shakePower = 18;
+
+  loser.hp = 0;
+  loser.state = 'ko';
+  loser.vx = winner.facing * 430;
+  loser.vy = -380;
+  loser.y = Math.min(loser.y, FLOOR_Y - 4);
+  loser.moveId = null;
+
+  if (winnerSlot === 0) match.p1Rounds += 1;
+  else if (winnerSlot === 1) match.p2Rounds += 1;
+
+  spawnSpark(match, loser.x, loser.y - 78, 'heavy', '#ffdd55', 30);
+  if (audio) audio.play('ko');
+}
+
+function triggerTimeout(match, audio) {
+  const [p1, p2] = match.fighters;
+  const p1Ratio = p1.hp / p1.maxHp;
+  const p2Ratio = p2.hp / p2.maxHp;
+  let winnerSlot = 2;
+  if (p1Ratio > p2Ratio) {
+    winnerSlot = 0;
+    match.p1Rounds += 1;
+  } else if (p2Ratio > p1Ratio) {
+    winnerSlot = 1;
+    match.p2Rounds += 1;
+  }
   match.phase = 'roundEnd';
-  match.phaseFrame = 0;
-  match.roundWinner = winnerSlot;
-  match.endReason = reason;
-  match.projectiles = [];
+  match.phaseTimer = ROUND_END_FRAMES;
+  match.winnerSlot = winnerSlot;
+  match.endReason = 'TIME UP';
   if (winnerSlot === 0 || winnerSlot === 1) {
-    match.wins[winnerSlot] += 1;
+    match.fighters[winnerSlot].state = 'victory';
+    match.fighters[1 - winnerSlot].state = 'idle';
+  }
+  if (audio) audio.play('victory');
+}
+
+function spawnProjectileFromMove(match, fighter, move) {
+  const p = move.projectile;
+  match.projectiles.push({
+    ownerSlot: fighter.slot,
+    fighterId: fighter.id,
+    style: p.style,
+    x: fighter.x + fighter.facing * (fighter.def.width * 0.65),
+    y: fighter.y + p.yOffset,
+    vx: fighter.facing * p.speed,
+    vy: 0,
+    facing: fighter.facing,
+    radius: p.radius,
+    ttl: p.ttl,
+    age: 0,
+    color: fighter.useAltPalette ? fighter.palette.accent : p.color,
+    core: p.core,
+    move,
+  });
+}
+
+function spawnTrapFromMove(match, fighter, move) {
+  const t = move.trap;
+  const tx = Math.max(STAGE_LEFT + 50, Math.min(STAGE_RIGHT - 50, fighter.x + fighter.facing * t.offsetX));
+  // Keep at most 2 active traps per fighter
+  match.traps = match.traps.filter((tr) => tr.ownerSlot !== fighter.slot).slice(-1);
+  match.traps.push({
+    ownerSlot: fighter.slot,
+    x: tx,
+    y: FLOOR_Y + t.yOffset,
+    radius: t.radius,
+    ttl: t.ttl,
+    armFrames: t.armFrames,
+    age: 0,
+    color: fighter.palette.glow,
+    accent: fighter.palette.primary,
+    move,
+  });
+}
+
+function spawnStarfallFromMove(match, fighter, opponent, move) {
+  const center = Math.max(STAGE_LEFT + 140, Math.min(STAGE_RIGHT - 140, opponent.x));
+  for (let i = 0; i < 5; i++) {
+    const offset = (i - 2) * 74;
+    match.projectiles.push({
+      ownerSlot: fighter.slot,
+      fighterId: fighter.id,
+      style: 'starfallShard',
+      x: Math.max(STAGE_LEFT + 30, Math.min(STAGE_RIGHT - 30, center + offset)),
+      y: 70 - i * 42,
+      vx: fighter.facing * 90,
+      vy: 660,
+      facing: fighter.facing,
+      radius: 18,
+      ttl: 90,
+      age: 0,
+      color: fighter.palette.glow,
+      core: '#ffffff',
+      move,
+    });
+  }
+  spawnCallout(match, fighter.x, fighter.y - 165, 'STARFALL!', '#dcb4ff');
+}
+
+function updateFighterControl(match, fighter, opponent, cmd, audio) {
+  if (fighter.state === 'ko' || fighter.state === 'victory') return;
+
+  const grounded = fighter.y >= FLOOR_Y - 0.5;
+  const inHitstun = fighter.state === 'hit' || fighter.state === 'knockdown';
+
+  // Auto-face opponent when neutral
+  if (grounded && (fighter.state === 'idle' || fighter.state === 'walk' || fighter.state === 'block')) {
+    if (opponent.x > fighter.x + 8) fighter.facing = 1;
+    else if (opponent.x < fighter.x - 8) fighter.facing = -1;
+  }
+
+  if (inHitstun) return;
+
+  // Determine requested attack (with cancel support on hit)
+  const wantSpecial = cmd.special;
+  const wantHeavy = cmd.heavy;
+  const wantSweep = cmd.sweep;
+  const wantJab = cmd.jab;
+
+  const requestedMove = (() => {
+    if (!grounded) {
+      if (wantJab || wantSweep || wantHeavy || wantSpecial) return 'air';
+      return null;
+    }
+    if (wantSpecial) return resolveSpecialMoveId(fighter, opponent, cmd.dirX, cmd.block);
+    if (wantHeavy) return 'heavy';
+    if (wantSweep) return 'sweep';
+    if (wantJab) return 'jab';
+    return null;
+  })();
+
+  if (fighter.state === 'attack') {
+    if (requestedMove && canCancelCurrentMove(fighter, requestedMove)) {
+      startMove(match, fighter, requestedMove, audio);
+    }
+    return;
+  }
+
+  if (fighter.state === 'dash') {
+    if (requestedMove && fighter.stateTimer <= fighter.def.dashFrames - 4) {
+      startMove(match, fighter, requestedMove, audio);
+    }
+    return;
+  }
+
+  // Trigger attacks from idle/walk/jump/block
+  if (requestedMove) {
+    if (startMove(match, fighter, requestedMove, audio)) return;
+  }
+
+  // Jump / Double Jump (Lira has 2 jumps)
+  if (cmd.jump && fighter.jumpsUsed < fighter.def.maxJumps) {
+    const isDouble = fighter.jumpsUsed > 0;
+    fighter.vy = fighter.def.jumpVelocity * (isDouble ? 0.88 : 1);
+    fighter.y = Math.min(fighter.y, FLOOR_Y - 2);
+    fighter.vx = cmd.dirX * fighter.def.walkSpeed * 1.05;
+    fighter.jumpsUsed += 1;
+    fighter.state = 'jump';
+    spawnDust(match, fighter.x, isDouble ? fighter.y : FLOOR_Y, -cmd.dirX, isDouble ? 8 : 6, isDouble ? fighter.palette.glow : '#cfc4b4');
+    if (audio) audio.play('jump');
+    return;
+  }
+
+  // Dash (double-tap left/right)
+  if (grounded && cmd.dashDir && fighter.dashCooldown <= 0) {
+    fighter.state = 'dash';
+    fighter.dashDir = cmd.dashDir;
+    fighter.stateTimer = fighter.def.dashFrames;
+    fighter.dashCooldown = fighter.def.dashCooldown;
+    fighter.vx = cmd.dashDir * fighter.def.dashSpeed;
+    spawnDust(match, fighter.x, FLOOR_Y, -cmd.dashDir, 8, fighter.palette.glow);
+    if (audio) audio.play('dash');
+    return;
+  }
+
+  // Block
+  if (grounded && cmd.block) {
+    fighter.state = 'block';
+    fighter.vx *= 0.65;
+    return;
+  }
+
+  // Ground walk / air drift
+  if (grounded) {
+    if (cmd.dirX !== 0) {
+      const movingForward = cmd.dirX === fighter.facing;
+      fighter.vx = cmd.dirX * (movingForward ? fighter.def.walkSpeed : fighter.def.backSpeed);
+      fighter.state = 'walk';
+    } else {
+      fighter.vx *= GROUND_FRICTION;
+      if (Math.abs(fighter.vx) < 8) fighter.vx = 0;
+      fighter.state = 'idle';
+    }
+  } else {
+    fighter.state = 'jump';
+    if (cmd.dirX !== 0) {
+      fighter.vx += cmd.dirX * 26;
+      const cap = fighter.def.walkSpeed * 1.18;
+      fighter.vx = Math.max(-cap, Math.min(cap, fighter.vx));
+    } else {
+      fighter.vx *= AIR_FRICTION;
+    }
   }
 }
 
-function updateFighter(match, fighter, opponent, cmd, dt, audio) {
-  const spec = FIGHTER_ROSTER[fighter.fighterId];
-
-  // Trailing health bar smooth decay
-  if (fighter.trailHp > fighter.hp) {
-    fighter.trailHp = Math.max(fighter.hp, fighter.trailHp - 0.55);
-  } else {
-    fighter.trailHp = fighter.hp;
-  }
-
+function updateFighterPhysicsAndMoves(match, fighter, opponent, dt, audio) {
+  fighter.animPhase += dt * (fighter.state === 'walk' ? 11 : 4.2);
+  if (fighter.dashCooldown > 0) fighter.dashCooldown -= 1;
+  if (fighter.armorFlash > 0) fighter.armorFlash -= 1;
   if (fighter.hitFlash > 0) fighter.hitFlash -= 1;
   if (fighter.blockFlash > 0) fighter.blockFlash -= 1;
   if (fighter.invulnFrames > 0) fighter.invulnFrames -= 1;
-  if (fighter.dashCooldown > 0) fighter.dashCooldown -= 1;
-  if (fighter.comboTimer > 0) {
-    fighter.comboTimer -= 1;
-    if (fighter.comboTimer === 0) fighter.comboCount = 0;
+  if (fighter.comboDisplayTimer > 0) {
+    fighter.comboDisplayTimer -= 1;
+    if (fighter.comboDisplayTimer === 0) fighter.comboCount = 0;
   }
 
-  // Age dash afterimages
+  // Smooth trailing yellow damage bar
+  if (fighter.displayHp > fighter.hp) {
+    fighter.displayHp = Math.max(fighter.hp, fighter.displayHp - 42 * dt);
+  } else {
+    fighter.displayHp = fighter.hp;
+  }
+
+  // Update afterimages for dash / shoulder charge
   for (let i = fighter.afterimages.length - 1; i >= 0; i--) {
-    fighter.afterimages[i].life -= 1;
-    if (fighter.afterimages[i].life <= 0) fighter.afterimages.splice(i, 1);
+    fighter.afterimages[i].alpha -= 0.095;
+    if (fighter.afterimages[i].alpha <= 0) fighter.afterimages.splice(i, 1);
   }
-
-  const onGround = fighter.y >= STAGE.GROUND_Y - 0.5;
-  fighter.stateFrame += 1;
-
-  // Auto-face opponent when grounded and neutral
-  if (onGround && (fighter.state === 'idle' || fighter.state === 'walk' || fighter.state === 'block')) {
-    fighter.facing = opponent.x >= fighter.x ? 1 : -1;
-  }
-
-  // Round-end victory/ko posing
-  if (match.phase === 'roundEnd' || match.phase === 'matchEnd') {
-    if (match.roundWinner === fighter.slot && onGround && fighter.state !== 'victory') {
-      fighter.state = 'victory';
-      fighter.stateFrame = 0;
-      fighter.vx = 0;
-    } else if (fighter.hp <= 0) {
-      fighter.state = 'ko';
+  if (
+    fighter.state === 'dash' ||
+    (fighter.state === 'attack' && fighter.moveId === 'charge')
+  ) {
+    if (match.frameCount % 2 === 0) {
+      fighter.afterimages.push({
+        x: fighter.x,
+        y: fighter.y,
+        facing: fighter.facing,
+        state: fighter.state,
+        moveId: fighter.moveId,
+        alpha: 0.55,
+      });
     }
-  } else if (match.phase === 'fight') {
-    if (fighter.state === 'hit') {
-      fighter.stunFrames -= 1;
-      if (fighter.stunFrames <= 0 && onGround) {
-        fighter.state = 'idle';
-        fighter.stateFrame = 0;
-      }
-    } else if (fighter.state === 'knockdown') {
-      fighter.stunFrames -= 1;
-      if (fighter.stunFrames <= 0 && onGround) {
-        fighter.state = 'idle';
-        fighter.stateFrame = 0;
-        fighter.invulnFrames = PHYSICS.WAKEUP_INVULN_FRAMES;
-      }
-    } else if (fighter.state === 'dash') {
-      if (fighter.stateFrame % 3 === 1) {
-        fighter.afterimages.push({
-          x: fighter.x,
-          y: fighter.y,
-          facing: fighter.facing,
-          state: 'dash',
-          stateFrame: fighter.stateFrame,
-          dashDir: fighter.dashDir,
-          fighterId: fighter.fighterId,
-          useAltPalette: fighter.useAltPalette,
-          life: 11,
-          maxLife: 11,
-        });
-      }
-      if (fighter.stateFrame >= PHYSICS.DASH_DURATION) {
-        fighter.state = onGround ? 'idle' : 'jump';
-        fighter.stateFrame = 0;
-        fighter.vx *= 0.45;
-      }
-    } else if (fighter.state === 'attack' && fighter.activeMove) {
-      const m = fighter.activeMove;
-      if (m.id === 'bolt' && fighter.stateFrame === m.startup) {
-        spawnEchoBolt(match, fighter, m, audio);
-      }
-      const total = m.startup + m.active + m.recovery;
-      if (fighter.stateFrame >= total) {
-        fighter.activeMove = null;
-        fighter.state = onGround ? 'idle' : 'jump';
-        fighter.stateFrame = 0;
-      }
-    } else if (fighter.state === 'block' && fighter.stunFrames > 0) {
-      fighter.stunFrames -= 1;
-    } else if (canAcceptAction(fighter) && onGround) {
-      // Buffered move execution (priority: bolt > heavy > sweep > jab)
-      if (cmd.bufferedMove && startMove(match, fighter, cmd.bufferedMove, audio)) {
-        cmd.consumeMove();
-      } else if (cmd.dashDir !== 0 && fighter.dashCooldown <= 0) {
-        fighter.state = 'dash';
-        fighter.stateFrame = 0;
-        fighter.dashDir = cmd.dashDir;
-        fighter.dashCooldown = PHYSICS.DASH_COOLDOWN;
-        fighter.vx = cmd.dashDir * spec.dashSpeed;
-        spawnDustBurst(match, fighter.x, STAGE.GROUND_Y, 6, -cmd.dashDir);
-        audio?.playDash();
-      } else if (cmd.jump) {
-        fighter.state = 'jump';
-        fighter.stateFrame = 0;
-        fighter.vy = spec.jumpVelocity;
-        fighter.vx = cmd.moveX * spec.walkSpeed * 0.9;
-        spawnDustBurst(match, fighter.x, STAGE.GROUND_Y, 5, 0);
-        audio?.playJump();
-      } else if (cmd.block) {
-        fighter.state = 'block';
-        fighter.vx *= 0.65;
-      } else if (cmd.moveX !== 0) {
-        fighter.state = 'walk';
-        const movingForward = cmd.moveX === fighter.facing;
-        fighter.vx = cmd.moveX * (movingForward ? spec.walkSpeed : spec.backWalkSpeed);
+  }
+
+  // Active attack progression
+  if (fighter.state === 'attack' && fighter.moveId) {
+    const move = getMoveDef(fighter.id, fighter.moveId);
+    fighter.moveFrame += 1;
+
+    if (move.kind === 'charge') {
+      if (fighter.moveFrame >= move.startup && fighter.moveFrame < move.startup + move.active) {
+        fighter.vx = fighter.facing * move.chargeSpeed;
+        if (match.frameCount % 3 === 0) {
+          spawnDust(match, fighter.x - fighter.facing * 24, FLOOR_Y, -fighter.facing, 2, fighter.palette.accent);
+        }
       } else {
-        fighter.state = 'idle';
-      }
-    } else if (fighter.state === 'jump') {
-      // Allow aerial jab/heavy for air combat feel
-      if (cmd.bufferedMove && (cmd.bufferedMove === 'jab' || cmd.bufferedMove === 'heavy')) {
-        if (startMove(match, fighter, cmd.bufferedMove, audio)) {
-          cmd.consumeMove();
-        }
+        fighter.vx *= 0.8;
       }
     }
-  }
 
-  // Integrate physics
-  if (!onGround || fighter.vy < 0) {
-    fighter.vy += PHYSICS.GRAVITY * dt;
-  }
-  fighter.x += fighter.vx * dt;
-  fighter.y += fighter.vy * dt;
-
-  // Landing on stage floor
-  if (fighter.y >= STAGE.GROUND_Y) {
-    const landedHard = fighter.vy > 320;
-    fighter.y = STAGE.GROUND_Y;
-    fighter.vy = 0;
-    if (landedHard) {
-      spawnDustBurst(match, fighter.x, STAGE.GROUND_Y, fighter.state === 'knockdown' ? 10 : 5, 0);
+    // Spawn projectile / trap / starfall on first active frame
+    if (fighter.moveFrame === move.startup) {
+      if (move.kind === 'projectile') {
+        spawnProjectileFromMove(match, fighter, move);
+      } else if (move.kind === 'trap') {
+        spawnTrapFromMove(match, fighter, move);
+      } else if (move.kind === 'starfall') {
+        spawnStarfallFromMove(match, fighter, opponent, move);
+      }
     }
-    if (fighter.state === 'jump') {
+
+    // Melee / grab / charge hitbox check
+    if (
+      (move.kind === 'strike' || move.kind === 'grab' || move.kind === 'charge') &&
+      !fighter.moveHasHit &&
+      fighter.moveFrame >= move.startup &&
+      fighter.moveFrame < move.startup + move.active &&
+      opponent.state !== 'ko' &&
+      opponent.invulnFrames <= 0
+    ) {
+      const hb = getMoveHitbox(fighter, move);
+      const hurt = getHurtbox(opponent);
+      if (boxesOverlap(hb, hurt)) {
+        fighter.moveHasHit = true;
+        const impactX = (Math.max(hb.left, hurt.left) + Math.min(hb.right, hurt.right)) * 0.5;
+        const impactY = (Math.max(hb.top, hurt.top) + Math.min(hb.bottom, hurt.bottom)) * 0.5;
+        applyDamage(match, fighter, opponent, move, impactX, impactY, audio, 'strike');
+      }
+    }
+
+    fighter.stateTimer -= 1;
+    if (fighter.stateTimer <= 0) {
+      fighter.state = fighter.y < FLOOR_Y ? 'jump' : 'idle';
+      fighter.moveId = null;
+      fighter.moveFrame = 0;
+    }
+  } else if (fighter.state === 'dash') {
+    fighter.stateTimer -= 1;
+    if (fighter.stateTimer <= 0) {
       fighter.state = 'idle';
-      fighter.stateFrame = 0;
+      fighter.vx *= 0.4;
+    }
+  } else if (fighter.state === 'hit' || fighter.state === 'knockdown') {
+    fighter.stateTimer -= 1;
+    if (fighter.y >= FLOOR_Y) fighter.vx *= 0.84;
+    if (fighter.stateTimer <= 0 && fighter.y >= FLOOR_Y - 1) {
+      fighter.state = 'idle';
+      fighter.comboHitsTaken = 0;
+      if (fighter.state === 'knockdown') fighter.invulnFrames = 14;
     }
   }
 
-  // Horizontal friction
-  if (fighter.state === 'idle' || fighter.state === 'block' || fighter.state === 'attack' || fighter.state === 'hit' || fighter.state === 'knockdown' || fighter.state === 'ko') {
-    fighter.vx *= onGround ? PHYSICS.GROUND_FRICTION : PHYSICS.AIR_DRAG;
-    if (Math.abs(fighter.vx) < 4) fighter.vx = 0;
-  }
-
-  // Stage bounds
-  fighter.x = Math.max(STAGE.LEFT_WALL, Math.min(STAGE.RIGHT_WALL, fighter.x));
-}
-
-function resolveBodyPushbox(f1, f2) {
-  const dx = f2.x - f1.x;
-  const dist = Math.abs(dx);
-  const overlapY = Math.abs(f1.y - f2.y) < 110;
-  if (overlapY && dist < STAGE.MIN_FIGHTER_GAP) {
-    const push = (STAGE.MIN_FIGHTER_GAP - dist) * 0.5;
-    const dir = dx >= 0 ? 1 : -1;
-    f1.x = Math.max(STAGE.LEFT_WALL, Math.min(STAGE.RIGHT_WALL, f1.x - dir * push));
-    f2.x = Math.max(STAGE.LEFT_WALL, Math.min(STAGE.RIGHT_WALL, f2.x + dir * push));
-  }
-}
-
-function updateProjectiles(match, dt, audio) {
-  for (let i = match.projectiles.length - 1; i >= 0; i--) {
-    const proj = match.projectiles[i];
-    proj.frame += 1;
-    proj.x += proj.vx * dt;
-
-    if (proj.x < -80 || proj.x > STAGE.WIDTH + 80) {
-      proj.alive = false;
-    }
-
-    // Projectile vs opponent
-    if (proj.alive) {
-      const target = match.fighters[1 - proj.ownerSlot];
-      if (target.invulnFrames <= 0 && target.state !== 'ko') {
-        const hb = getHurtbox(target);
-        const pb = {
-          x: proj.x - proj.radius,
-          y: proj.y - proj.radius,
-          w: proj.radius * 2,
-          h: proj.radius * 2,
-        };
-        if (rectsOverlap(pb, hb)) {
-          const attacker = match.fighters[proj.ownerSlot];
-          applyHitToDefender(match, attacker, target, proj.move, proj.x, proj.y, audio);
-          proj.alive = false;
-        }
+  // Gravity & vertical integration
+  const gravScale =
+    fighter.def.airFloatGravityScale && fighter.vy > 0 && fighter.jumpsUsed > 1
+      ? fighter.def.airFloatGravityScale
+      : 1;
+  if (fighter.y < FLOOR_Y || fighter.vy < 0) {
+    fighter.vy += GRAVITY * gravScale * dt;
+    fighter.y += fighter.vy * dt;
+    if (fighter.y >= FLOOR_Y) {
+      fighter.y = FLOOR_Y;
+      const landingSpeed = fighter.vy;
+      fighter.vy = 0;
+      fighter.jumpsUsed = 0;
+      if (landingSpeed > 260) {
+        spawnDust(match, fighter.x, FLOOR_Y, 0, fighter.state === 'ko' ? 12 : 6);
+      }
+      if (fighter.state === 'jump') {
+        fighter.state = 'idle';
+      } else if (fighter.state === 'attack' && fighter.moveId === 'air') {
+        fighter.state = 'idle';
+        fighter.moveId = null;
+      } else if (fighter.state === 'ko') {
+        fighter.vx *= 0.35;
       }
     }
+  }
 
-    if (!proj.alive) {
+  // Horizontal integration & arena bounds
+  fighter.x += fighter.vx * dt;
+  const half = fighter.def.pushRadius;
+  if (fighter.x < STAGE_LEFT + half) {
+    fighter.x = STAGE_LEFT + half;
+    if (fighter.vx < 0) fighter.vx = 0;
+  } else if (fighter.x > STAGE_RIGHT - half) {
+    fighter.x = STAGE_RIGHT - half;
+    if (fighter.vx > 0) fighter.vx = 0;
+  }
+
+  // Update trailing cloth/scarf anchor chain for SERA / LIRA
+  const anchorX = fighter.x - fighter.facing * 12;
+  const anchorY = fighter.y - fighter.def.height * 0.78;
+  fighter.scarfHistory.unshift({ x: anchorX, y: anchorY });
+  if (fighter.scarfHistory.length > 8) fighter.scarfHistory.pop();
+}
+
+function resolvePushboxes(p1, p2) {
+  if (p1.state === 'ko' || p2.state === 'ko') return;
+  const verticalOverlap = Math.abs(p1.y - p2.y) < 110;
+  if (!verticalOverlap) return;
+
+  const minDist = p1.def.pushRadius + p2.def.pushRadius;
+  const dx = p2.x - p1.x;
+  const absDx = Math.abs(dx);
+  if (absDx < minDist) {
+    const overlap = (minDist - absDx) * PUSHBOX_SEPARATION;
+    const sign = dx >= 0 ? 1 : -1;
+    p1.x = Math.max(STAGE_LEFT + p1.def.pushRadius, Math.min(STAGE_RIGHT - p1.def.pushRadius, p1.x - sign * overlap));
+    p2.x = Math.max(STAGE_LEFT + p2.def.pushRadius, Math.min(STAGE_RIGHT - p2.def.pushRadius, p2.x + sign * overlap));
+  }
+}
+
+function updateProjectilesAndTraps(match, dt, audio) {
+  // Projectiles
+  for (let i = match.projectiles.length - 1; i >= 0; i--) {
+    const p = match.projectiles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.age += 1;
+    p.ttl -= 1;
+
+    // Out of bounds or hit floor
+    if (p.ttl <= 0 || p.x < STAGE_LEFT - 60 || p.x > STAGE_RIGHT + 60 || p.y > FLOOR_Y + 6) {
+      if (p.y > FLOOR_Y + 6) {
+        spawnSpark(match, p.x, FLOOR_Y - 6, 'star', p.color, 8);
+      }
+      match.projectiles.splice(i, 1);
+      continue;
+    }
+
+    // Projectile clash
+    let clashed = false;
+    for (let j = i - 1; j >= 0; j--) {
+      const other = match.projectiles[j];
+      if (other.ownerSlot === p.ownerSlot) continue;
+      const dist = Math.hypot(other.x - p.x, other.y - p.y);
+      if (dist < p.radius + other.radius) {
+        spawnSpark(match, (p.x + other.x) * 0.5, (p.y + other.y) * 0.5, 'heavy', '#ffffff', 16);
+        match.projectiles.splice(i, 1);
+        match.projectiles.splice(j, 1);
+        i -= 1;
+        clashed = true;
+        if (audio) audio.play('block');
+        break;
+      }
+    }
+    if (clashed) continue;
+
+    const target = match.fighters[1 - p.ownerSlot];
+    const owner = match.fighters[p.ownerSlot];
+    if (target.state === 'ko' || target.invulnFrames > 0) continue;
+
+    const hurt = getHurtbox(target);
+    const pBox = {
+      left: p.x - p.radius,
+      right: p.x + p.radius,
+      top: p.y - p.radius,
+      bottom: p.y + p.radius,
+    };
+    if (boxesOverlap(pBox, hurt)) {
+      const kind = p.style === 'starLance' || p.style === 'starfallShard' ? 'star' : 'strike';
+      applyDamage(match, owner, target, p.move, p.x, p.y, audio, kind);
       match.projectiles.splice(i, 1);
     }
   }
+
+  // Orbit Traps (Lira)
+  for (let i = match.traps.length - 1; i >= 0; i--) {
+    const tr = match.traps[i];
+    tr.age += 1;
+    tr.ttl -= 1;
+    if (tr.ttl <= 0) {
+      spawnSpark(match, tr.x, tr.y, 'star', tr.color, 10);
+      match.traps.splice(i, 1);
+      continue;
+    }
+    if (tr.age < tr.armFrames) continue;
+
+    const target = match.fighters[1 - tr.ownerSlot];
+    const owner = match.fighters[tr.ownerSlot];
+    if (target.state === 'ko' || target.invulnFrames > 0) continue;
+
+    const hurt = getHurtbox(target);
+    const tBox = {
+      left: tr.x - tr.radius,
+      right: tr.x + tr.radius,
+      top: tr.y - tr.radius,
+      bottom: tr.y + tr.radius,
+    };
+    if (boxesOverlap(tBox, hurt)) {
+      applyDamage(match, owner, target, tr.move, tr.x, tr.y, audio, 'star');
+      spawnCallout(match, tr.x, tr.y - 36, 'TRAP BURST!', '#dcb4ff');
+      match.traps.splice(i, 1);
+    }
+  }
 }
 
-function updateParticles(match, dt) {
+function updateEffects(match, dt) {
   for (let i = match.sparks.length - 1; i >= 0; i--) {
-    const sp = match.sparks[i];
-    sp.frame += 1;
-    for (const r of sp.rays) {
-      r.dist += r.speed * dt;
+    match.sparks[i].frame += 1;
+    if (match.sparks[i].frame >= match.sparks[i].maxFrames) {
+      match.sparks.splice(i, 1);
     }
-    if (sp.frame >= sp.maxFrames) match.sparks.splice(i, 1);
   }
-  for (let i = match.dust.length - 1; i >= 0; i--) {
-    const d = match.dust[i];
-    d.frame += 1;
-    d.x += d.vx * dt;
-    d.y += d.vy * dt;
-    d.vx *= 0.92;
-    d.vy *= 0.92;
-    d.radius += 0.45;
-    if (d.frame >= d.maxFrames) match.dust.splice(i, 1);
+
+  for (let i = match.particles.length - 1; i >= 0; i--) {
+    const pt = match.particles[i];
+    pt.life += 1;
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    pt.vy += pt.gravity * dt;
+    if (pt.life >= pt.maxLife) match.particles.splice(i, 1);
   }
+
   for (let i = match.callouts.length - 1; i >= 0; i--) {
     const c = match.callouts[i];
-    c.frame += 1;
-    c.y -= 1.05;
-    if (c.frame >= c.maxFrames) match.callouts.splice(i, 1);
+    c.life += 1;
+    c.y -= 28 * dt;
+    if (c.life >= c.maxLife) match.callouts.splice(i, 1);
+  }
+
+  if (match.shakePower > 0.2) {
+    match.shakeX = match.rng.range(-match.shakePower, match.shakePower);
+    match.shakeY = match.rng.range(-match.shakePower, match.shakePower);
+    match.shakePower *= 0.82;
+  } else {
+    match.shakePower = 0;
+    match.shakeX = 0;
+    match.shakeY = 0;
   }
 }
 
-export function stepMatchSimulation(match, inputs, audio) {
-  const dt = MATCH.FIXED_DT;
-  match.time += dt;
+export function stepMatch(match, p1Cmd, p2Cmd, audio) {
+  match.frameCount += 1;
 
-  if (match.shakeFrames > 0) match.shakeFrames -= 1;
-
-  // Hitstop freezes combat simulation while keeping particles crisp
-  if (match.hitstopFrames > 0) {
-    match.hitstopFrames -= 1;
+  // Hitstop freeze frame (effects & shake still pulse gently)
+  if (match.hitstop > 0) {
+    match.hitstop -= 1;
+    if (match.shakePower > 0.2) {
+      match.shakeX = match.rng.range(-match.shakePower, match.shakePower);
+      match.shakeY = match.rng.range(-match.shakePower, match.shakePower);
+    }
     return;
   }
 
-  // KO slow-motion pacing
+  let simDt = FIXED_DT;
   if (match.slowmoFrames > 0) {
     match.slowmoFrames -= 1;
-    match.slowmoAccum += MATCH.KO_SLOWMO_SCALE;
-    if (match.slowmoAccum < 1) {
-      updateParticles(match, dt * MATCH.KO_SLOWMO_SCALE);
-      return;
-    }
-    match.slowmoAccum -= 1;
+    simDt = FIXED_DT * KO_SLOWMO_SCALE;
   }
 
-  match.phaseFrame += 1;
+  const [p1, p2] = match.fighters;
+
+  // Training mode auto-meter refill
+  if (match.mode === 'training' && match.trainingAutoMeter) {
+    p1.meter = Math.min(METER_MAX, p1.meter + 1.5);
+    p2.meter = Math.min(METER_MAX, p2.meter + 1.5);
+  }
 
   if (match.phase === 'intro') {
-    if (match.phaseFrame === 1) audio?.playRoundBell();
-    if (match.phaseFrame >= MATCH.INTRO_FRAMES) {
+    match.phaseTimer -= 1;
+    if (match.phaseTimer === ROUND_INTRO_FRAMES - 1 && audio) audio.play('roundStart');
+    if (match.phaseTimer === 28 && audio) audio.play('fightStart');
+    if (match.phaseTimer <= 0) {
       match.phase = 'fight';
-      match.phaseFrame = 0;
-      audio?.playFightGo();
     }
-  } else if (match.phase === 'fight') {
-    if (match.timerFrames > 0) {
-      match.timerFrames -= 1;
-    } else {
-      const [f0, f1] = match.fighters;
-      const pct0 = f0.hp / f0.maxHp;
-      const pct1 = f1.hp / f1.maxHp;
-      const winner = pct0 > pct1 ? 0 : pct1 > pct0 ? 1 : 2;
-      finishRound(match, winner, 'TIME UP');
-      audio?.playRoundBell();
-    }
-  } else if (match.phase === 'roundEnd') {
-    if (match.phaseFrame === 18) {
-      audio?.playVictoryJingle();
-    }
-    if (match.phaseFrame >= MATCH.ROUND_END_FRAMES) {
-      if (match.wins[0] >= MATCH.ROUNDS_TO_WIN || match.wins[1] >= MATCH.ROUNDS_TO_WIN) {
-        match.phase = 'matchEnd';
-        match.phaseFrame = 0;
-      } else {
-        resetForNextRound(match);
-      }
-    }
+    updateFighterPhysicsAndMoves(match, p1, p2, simDt, audio);
+    updateFighterPhysicsAndMoves(match, p2, p1, simDt, audio);
+    updateEffects(match, simDt);
+    return;
   }
-
-  const [f0, f1] = match.fighters;
-  updateFighter(match, f0, f1, inputs[0], dt, audio);
-  updateFighter(match, f1, f0, inputs[1], dt, audio);
-  resolveBodyPushbox(f0, f1);
 
   if (match.phase === 'fight') {
-    const pairs = [
-      [f0, f1],
-      [f1, f0],
-    ];
-    for (const [atk, def] of pairs) {
-      if (atk.state !== 'attack' || atk.moveHitConnected || def.invulnFrames > 0 || def.state === 'ko') {
-        continue;
-      }
-      const box = getAttackHitbox(atk);
-      if (!box) continue;
-      const hurt = getHurtbox(def);
-      if (rectsOverlap(box, hurt)) {
-        atk.moveHitConnected = true;
-        const hitX = (Math.max(box.x, hurt.x) + Math.min(box.x + box.w, hurt.x + hurt.w)) * 0.5;
-        const hitY = (Math.max(box.y, hurt.y) + Math.min(box.y + box.h, hurt.y + hurt.h)) * 0.5;
-        applyHitToDefender(match, atk, def, atk.activeMove, hitX, hitY, audio);
+    updateFighterControl(match, p1, p2, p1Cmd, audio);
+    updateFighterControl(match, p2, p1, p2Cmd, audio);
+
+    updateFighterPhysicsAndMoves(match, p1, p2, simDt, audio);
+    updateFighterPhysicsAndMoves(match, p2, p1, simDt, audio);
+    resolvePushboxes(p1, p2);
+    updateProjectilesAndTraps(match, simDt, audio);
+
+    if (match.mode !== 'training') {
+      match.timerFrames = Math.max(0, match.timerFrames - 1);
+      if (match.timerFrames <= 0 && match.phase === 'fight') {
+        triggerTimeout(match, audio);
       }
     }
-    updateProjectiles(match, dt, audio);
+    updateEffects(match, simDt);
+    return;
   }
 
-  updateParticles(match, dt);
+  if (match.phase === 'ko' || match.phase === 'roundEnd') {
+    updateFighterPhysicsAndMoves(match, p1, p2, simDt, audio);
+    updateFighterPhysicsAndMoves(match, p2, p1, simDt, audio);
+    updateEffects(match, simDt);
+
+    if (match.phase === 'ko' && match.slowmoFrames === 0 && match.winnerSlot >= 0) {
+      const winner = match.fighters[match.winnerSlot];
+      if (winner.y >= FLOOR_Y && winner.state !== 'victory') {
+        winner.state = 'victory';
+        winner.vx = 0;
+        if (audio) audio.play('victory');
+      }
+    }
+
+    match.phaseTimer -= 1;
+    if (match.phaseTimer <= 0) {
+      if (match.p1Rounds >= match.roundsToWin || match.p2Rounds >= match.roundsToWin) {
+        match.phase = 'matchEnd';
+        match.matchWinnerSlot = match.p1Rounds >= match.roundsToWin ? 0 : 1;
+      } else {
+        match.roundNumber += 1;
+        resetRoundState(match, false);
+      }
+    }
+  }
 }

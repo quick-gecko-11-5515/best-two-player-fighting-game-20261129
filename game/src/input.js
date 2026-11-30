@@ -1,9 +1,6 @@
-/**
- * Keyboard input handler for P1 and P2 with double-tap dash detection
- * and an 9-frame move input buffer so attacks come out crisply on wakeup/recovery.
- */
+// Keyboard input manager with P1/P2 bindings, double-tap dash detection, and 8-frame action buffering.
 
-import { MATCH } from './config.js';
+import { DASH_DOUBLE_TAP_MS, INPUT_BUFFER_FRAMES } from './config.js';
 
 const P1_KEYS = {
   left: 'KeyA',
@@ -13,7 +10,7 @@ const P1_KEYS = {
   jab: 'KeyF',
   sweep: 'KeyG',
   heavy: 'KeyH',
-  bolt: 'KeyJ',
+  special: 'KeyJ',
 };
 
 const P2_KEYS = {
@@ -24,132 +21,146 @@ const P2_KEYS = {
   jab: 'Comma',
   sweep: 'Period',
   heavy: 'Slash',
-  bolt: 'ShiftRight',
+  special: 'ShiftRight',
 };
 
-const MOVE_PRIORITY = ['bolt', 'heavy', 'sweep', 'jab'];
+const PREVENT_CODES = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Space',
+  'Slash',
+]);
 
-function createPlayerBuffer(keyMap) {
-  return {
-    keyMap,
-    held: new Set(),
-    justPressed: new Set(),
-    bufferedMove: null,
-    bufferFrames: 0,
-    lastTapDir: 0,
-    lastTapFrame: -999,
-    pendingDashDir: 0,
-  };
-}
+export function createInputManager() {
+  const held = new Set();
+  const buffers = [createBufferState(), createBufferState()];
+  const lastTap = [
+    { dir: 0, time: 0 },
+    { dir: 0, time: 0 },
+  ];
+  const globalListeners = [];
 
-export function createInputController(onGlobalKey) {
-  const players = [createPlayerBuffer(P1_KEYS), createPlayerBuffer(P2_KEYS)];
-  let tick = 0;
+  function createBufferState() {
+    return {
+      jump: 0,
+      jab: 0,
+      sweep: 0,
+      heavy: 0,
+      special: 0,
+      dashDir: 0,
+      dashTimer: 0,
+    };
+  }
 
-  function handleKeyDown(event) {
-    const code = event.code;
-    if (
-      code === 'ArrowUp' ||
-      code === 'ArrowDown' ||
-      code === 'ArrowLeft' ||
-      code === 'ArrowRight' ||
-      code === 'Space'
-    ) {
-      event.preventDefault();
-    }
-
-    if (!event.repeat) {
-      onGlobalKey?.(code);
-    }
-
-    for (const p of players) {
-      const km = p.keyMap;
-      if (!event.repeat) {
-        if (!p.held.has(code)) {
-          p.justPressed.add(code);
-        }
-        // Double-tap left/right dash detection
-        if (code === km.left || code === km.right) {
-          const dir = code === km.left ? -1 : 1;
-          if (p.lastTapDir === dir && tick - p.lastTapFrame <= MATCH.DOUBLE_TAP_WINDOW_FRAMES) {
-            p.pendingDashDir = dir;
-            p.lastTapDir = 0;
-          } else {
-            p.lastTapDir = dir;
-            p.lastTapFrame = tick;
-          }
-        }
-        // Attack move buffering
-        for (const moveId of MOVE_PRIORITY) {
-          if (code === km[moveId]) {
-            p.bufferedMove = moveId;
-            p.bufferFrames = MATCH.INPUT_BUFFER_FRAMES;
-            break;
-          }
-        }
-      }
-      p.held.add(code);
+  function registerTap(slot, dir, now) {
+    const prev = lastTap[slot];
+    if (prev.dir === dir && now - prev.time <= DASH_DOUBLE_TAP_MS) {
+      buffers[slot].dashDir = dir;
+      buffers[slot].dashTimer = INPUT_BUFFER_FRAMES;
+      prev.dir = 0;
+      prev.time = 0;
+    } else {
+      prev.dir = dir;
+      prev.time = now;
     }
   }
 
-  function handleKeyUp(event) {
-    const code = event.code;
-    for (const p of players) {
-      p.held.delete(code);
+  function handleKeyDown(e) {
+    if (PREVENT_CODES.has(e.code)) {
+      e.preventDefault();
     }
+    const isFresh = !held.has(e.code);
+    held.add(e.code);
+
+    if (!isFresh) return;
+    const now = performance.now();
+
+    // P1 buffered triggers
+    if (e.code === P1_KEYS.left) registerTap(0, -1, now);
+    if (e.code === P1_KEYS.right) registerTap(0, 1, now);
+    if (e.code === P1_KEYS.jump) buffers[0].jump = INPUT_BUFFER_FRAMES;
+    if (e.code === P1_KEYS.jab) buffers[0].jab = INPUT_BUFFER_FRAMES;
+    if (e.code === P1_KEYS.sweep) buffers[0].sweep = INPUT_BUFFER_FRAMES;
+    if (e.code === P1_KEYS.heavy) buffers[0].heavy = INPUT_BUFFER_FRAMES;
+    if (e.code === P1_KEYS.special) buffers[0].special = INPUT_BUFFER_FRAMES;
+
+    // P2 buffered triggers
+    if (e.code === P2_KEYS.left) registerTap(1, -1, now);
+    if (e.code === P2_KEYS.right) registerTap(1, 1, now);
+    if (e.code === P2_KEYS.jump) buffers[1].jump = INPUT_BUFFER_FRAMES;
+    if (e.code === P2_KEYS.jab) buffers[1].jab = INPUT_BUFFER_FRAMES;
+    if (e.code === P2_KEYS.sweep) buffers[1].sweep = INPUT_BUFFER_FRAMES;
+    if (e.code === P2_KEYS.heavy) buffers[1].heavy = INPUT_BUFFER_FRAMES;
+    if (e.code === P2_KEYS.special) buffers[1].special = INPUT_BUFFER_FRAMES;
+
+    for (const fn of globalListeners) fn(e.code);
+  }
+
+  function handleKeyUp(e) {
+    held.delete(e.code);
   }
 
   function handleBlur() {
-    for (const p of players) {
-      p.held.clear();
-      p.justPressed.clear();
-      p.bufferedMove = null;
-      p.bufferFrames = 0;
-      p.pendingDashDir = 0;
-    }
+    held.clear();
   }
 
   window.addEventListener('keydown', handleKeyDown);
   window.addEventListener('keyup', handleKeyUp);
   window.addEventListener('blur', handleBlur);
 
+  function samplePlayer(slot) {
+    const map = slot === 0 ? P1_KEYS : P2_KEYS;
+    const buf = buffers[slot];
+    const left = held.has(map.left);
+    const right = held.has(map.right);
+    const dirX = (right ? 1 : 0) - (left ? 1 : 0);
+
+    const cmd = {
+      dirX,
+      block: held.has(map.block),
+      jump: buf.jump > 0,
+      jab: buf.jab > 0,
+      sweep: buf.sweep > 0,
+      heavy: buf.heavy > 0,
+      special: buf.special > 0,
+      dashDir: buf.dashTimer > 0 ? buf.dashDir : 0,
+    };
+
+    // Consume buffered triggers once fired; decay remaining buffers
+    if (buf.jump > 0) buf.jump = 0;
+    if (buf.jab > 0) buf.jab = 0;
+    if (buf.sweep > 0) buf.sweep = 0;
+    if (buf.heavy > 0) buf.heavy = 0;
+    if (buf.special > 0) buf.special = 0;
+    if (buf.dashTimer > 0) {
+      buf.dashTimer = 0;
+      buf.dashDir = 0;
+    }
+
+    return cmd;
+  }
+
+  function clearBuffers() {
+    for (const buf of buffers) {
+      buf.jump = 0;
+      buf.jab = 0;
+      buf.sweep = 0;
+      buf.heavy = 0;
+      buf.special = 0;
+      buf.dashDir = 0;
+      buf.dashTimer = 0;
+    }
+  }
+
+  function onKey(listener) {
+    globalListeners.push(listener);
+  }
+
   return {
-    pollFrame() {
-      tick += 1;
-      return players.map((p) => {
-        const km = p.keyMap;
-        const left = p.held.has(km.left);
-        const right = p.held.has(km.right);
-        const moveX = (right ? 1 : 0) - (left ? 1 : 0);
-        const jump = p.justPressed.has(km.jump);
-        const block = p.held.has(km.block);
-        const dashDir = p.pendingDashDir;
-        const bufferedMove = p.bufferFrames > 0 ? p.bufferedMove : null;
-
-        p.justPressed.clear();
-        p.pendingDashDir = 0;
-        if (p.bufferFrames > 0) {
-          p.bufferFrames -= 1;
-          if (p.bufferFrames === 0) p.bufferedMove = null;
-        }
-
-        return {
-          moveX,
-          jump,
-          block,
-          dashDir,
-          bufferedMove,
-          consumeMove() {
-            p.bufferedMove = null;
-            p.bufferFrames = 0;
-          },
-        };
-      });
-    },
-    destroy() {
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', handleBlur);
-    },
+    samplePlayer,
+    clearBuffers,
+    onKey,
   };
 }
