@@ -1,88 +1,130 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ECHO ARENA — Two-Player Fighting Game</title>
-  <link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==">
-  <link rel="stylesheet" href="./style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ECHO ARENA v2 — Two-Player Fighting Game</title>
+  <link rel="icon" href="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" />
+  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <main id="stage-shell">
-    <canvas id="arena" width="1280" height="720" aria-label="Echo Arena fighting stage"></canvas>
+  <div id="game-shell">
+    <canvas id="game-canvas" width="1280" height="720"></canvas>
 
-    <button id="btn-mute" class="mute-btn" type="button">SOUND: ON (M)</button>
+    <button id="btn-mute" type="button" class="mute-btn">AUDIO: ON (M)</button>
 
-    <section id="screen-title" class="overlay">
-      <div class="panel title-panel">
-        <p class="eyebrow">BEST-OF-3 DUEL AT ECHO CLIFFS</p>
+    <!-- TITLE SCREEN -->
+    <section id="screen-title" class="overlay-screen">
+      <div class="title-card">
+        <div class="title-eyebrow">ORIGINAL 2P ARCADE FIGHTER • 4 FIGHTERS • 3 STAGES • 3 MODES</div>
         <h1 class="game-title">ECHO ARENA</h1>
+        <p class="title-sub">Master four distinct archetypes — Magma Colossus, Gale Duelist, Armored Grappler &amp; Astral Weaver.</p>
 
-        <div class="roster-preview">
-          <div class="fighter-badge ruka-badge">
-            <h2>RUKA</h2>
-            <span>Stone Colossus · Heavy Reach &amp; Power</span>
-          </div>
-          <div class="vs-pill">VS</div>
-          <div class="fighter-badge sera-badge">
-            <h2>SERA</h2>
-            <span>Wind Duelist · Fast Combos &amp; Dash</span>
-          </div>
+        <div class="mode-buttons">
+          <button id="btn-mode-versus" type="button" class="mode-btn primary">
+            <span class="mode-name">VERSUS 2P</span>
+            <span class="mode-desc">Local head-to-head on one keyboard</span>
+          </button>
+          <button id="btn-mode-arcade" type="button" class="mode-btn">
+            <span class="mode-name">ARCADE LADDER</span>
+            <span class="mode-desc">3-stage CPU gauntlet (Easy → Champion)</span>
+          </button>
+          <button id="btn-mode-training" type="button" class="mode-btn">
+            <span class="mode-name">TRAINING LAB</span>
+            <span class="mode-desc">Frame data, auto-meter &amp; dummy controls</span>
+          </button>
         </div>
 
-        <button id="btn-play" class="primary-btn" type="button">MULAI / PLAY (ENTER)</button>
-
-        <div class="controls-grid">
-          <div>
-            <h3>PLAYER 1</h3>
-            <p><strong>A / D</strong> Move (Double-tap Dash) · <strong>W</strong> Jump · <strong>S</strong> Block</p>
-            <p><strong>F</strong> Jab · <strong>G</strong> Sweep · <strong>H</strong> Heavy · <strong>J</strong> Echo Bolt</p>
-          </div>
-          <div>
-            <h3>PLAYER 2</h3>
-            <p><strong>← / →</strong> Move (Double-tap Dash) · <strong>↑</strong> Jump · <strong>↓</strong> Block</p>
-            <p><strong>,</strong> Jab · <strong>.</strong> Sweep · <strong>/</strong> Heavy · <strong>Right Shift</strong> Echo Bolt</p>
-          </div>
+        <div class="controls-legend">
+          <div><strong>P1:</strong> A/D Move • W Jump • S Block • F Jab • G Sweep • H Heavy • J Skill • 2x A/D Dash</div>
+          <div><strong>P2:</strong> ←/→ Move • ↑ Jump • ↓ Block • , Jab • . Sweep • / Heavy • RShift Skill • 2x ←/→ Dash</div>
         </div>
       </div>
     </section>
 
-    <section id="screen-select" class="overlay hidden">
-      <div class="panel select-panel">
-        <h2 class="section-title">SELECT FIGHTERS</h2>
-        <div class="select-columns">
-          <div class="select-card p1-card">
-            <span class="player-tag">PLAYER 1</span>
-            <h3 id="p1-select-name">RUKA</h3>
-            <p id="p1-select-role">STONE COLOSSUS</p>
-            <button id="p1-cycle" class="secondary-btn" type="button">SWITCH FIGHTER (A/D)</button>
-            <p id="p1-select-status" class="select-status">A / D choose · F lock</p>
+    <!-- CHARACTER & STAGE SELECT -->
+    <section id="screen-select" class="overlay-screen hidden">
+      <div class="select-shell">
+        <header class="select-header">
+          <div>
+            <div class="select-kicker">ECHO ARENA v2</div>
+            <h2 id="select-mode-badge" class="select-title">VERSUS 2P — SELECT FIGHTERS &amp; STAGE</h2>
           </div>
-          <div class="select-card p2-card">
-            <span class="player-tag">PLAYER 2</span>
-            <h3 id="p2-select-name">SERA</h3>
-            <p id="p2-select-role">WIND DUELIST</p>
-            <button id="p2-cycle" class="secondary-btn" type="button">SWITCH FIGHTER (←/→)</button>
-            <p id="p2-select-status" class="select-status">← / → choose · , lock</p>
+          <div class="select-hints">
+            <span>P1: A/D Move • F Confirm</span>
+            <span id="select-p2-hint">P2: ←/→ Move • "," Confirm</span>
           </div>
+        </header>
+
+        <div id="roster-grid" class="roster-grid"></div>
+
+        <div class="stage-bar">
+          <div class="stage-bar-label">
+            <strong>ARENA STAGE</strong>
+            <button id="btn-stage-cycle" type="button" class="mini-btn">NEXT STAGE (Q/E)</button>
+          </div>
+          <div id="stage-grid" class="stage-grid"></div>
         </div>
-        <p id="mirror-note" class="mirror-note hidden">Mirror match active: Player 2 uses alternate palette.</p>
-        <button id="btn-start-match" class="primary-btn" type="button">FIGHT! (ENTER)</button>
+
+        <footer class="select-footer">
+          <button id="btn-select-back" type="button" class="action-btn secondary">BACK (ESC)</button>
+          <button id="btn-select-start" type="button" class="action-btn primary">START FIGHT (ENTER)</button>
+        </footer>
       </div>
     </section>
 
-    <section id="screen-match-end" class="overlay hidden">
-      <div class="panel end-panel">
-        <p class="eyebrow">MATCH COMPLETE</p>
-        <h2 id="winner-heading" class="game-title">RUKA WINS!</h2>
-        <p id="winner-score" class="winner-score">FINAL ROUNDS: 2 – 0</p>
+    <!-- ARCADE LADDER PRE-FIGHT -->
+    <section id="screen-arcade" class="overlay-screen hidden">
+      <div class="arcade-shell">
+        <div class="select-kicker">3-STAGE GAUNTLET</div>
+        <h2 id="arcade-ladder-title" class="select-title">ARCADE LADDER</h2>
+        <div id="arcade-ladder-cards" class="ladder-grid"></div>
+        <div class="select-footer">
+          <button id="btn-arcade-back" type="button" class="action-btn secondary">MAIN MENU (ESC)</button>
+          <button id="btn-arcade-fight" type="button" class="action-btn primary">FIGHT STAGE 1 (ENTER)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TRAINING LAB FLOATING PANEL -->
+    <aside id="training-panel" class="training-panel hidden">
+      <div class="training-top">
+        <span id="training-fighter-name">MOVE LIST</span>
+        <div class="training-actions">
+          <button id="btn-dummy-mode" type="button" class="mini-btn">Dummy: STAND</button>
+          <button id="btn-auto-meter" type="button" class="mini-btn">Auto Meter: ON</button>
+          <button id="btn-fill-meter" type="button" class="mini-btn">Fill Meter</button>
+          <button id="btn-reset-pos" type="button" class="mini-btn">Reset (R)</button>
+        </div>
+      </div>
+      <table class="frame-table">
+        <thead>
+          <tr>
+            <th>Move</th>
+            <th>Input</th>
+            <th>DMG</th>
+            <th>Start/Rec</th>
+            <th>Range</th>
+          </tr>
+        </thead>
+        <tbody id="training-move-rows"></tbody>
+      </table>
+    </aside>
+
+    <!-- MATCH END OVERLAY -->
+    <section id="screen-match-end" class="overlay-screen hidden">
+      <div class="end-card">
+        <div class="select-kicker">MATCH COMPLETE</div>
+        <h2 id="match-end-title" class="end-title">RUKA WINS!</h2>
+        <p id="match-end-sub" class="end-sub">Final Score: 2 — 0</p>
         <div class="end-actions">
-          <button id="btn-rematch" class="primary-btn" type="button">REMATCH (R)</button>
-          <button id="btn-back-menu" class="secondary-btn" type="button">MENU (ESC)</button>
+          <button id="btn-rematch" type="button" class="action-btn primary">REMATCH (R)</button>
+          <button id="btn-end-select" type="button" class="action-btn secondary">FIGHTER SELECT</button>
+          <button id="btn-end-menu" type="button" class="action-btn secondary">MAIN MENU (ESC)</button>
         </div>
       </div>
     </section>
-  </main>
+  </div>
 
   <script type="module" src="./src/main.js"></script>
 </body>
